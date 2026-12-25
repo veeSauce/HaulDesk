@@ -2,7 +2,8 @@
 
 Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and Driver tabs.
 
-- Live public load scouting from Trulos, TQL guest search, and 123Loadboard previews
+- Live public load scouting from Trulos, TQL guest search, 123Loadboard previews, and DAT One when `DAT_API_KEY` or `DAT_CLIENT_ID` + `DAT_CLIENT_SECRET` are set in App Secrets
+- Cross-platform duplicate merge across those boards, keeping the richest record and listing every source on `seenOn` / `alsoOn`
 - FMCSA SAFER carrier lookup by USDOT or MC
 - Simulated ELD telemetry on real interstate corridors, labeled as simulated
 - Live National Weather Service alerts along each corridor

@@ -1,5 +1,7 @@
 import { SAMPLE_LOADS } from "@/data/sample-loads";
+import { datConnectorStatus, fetchDatLoads } from "@/lib/dat";
 import { sql } from "@/lib/db";
+import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
 import { BROWSER_UA, publicFetch } from "@/lib/http";
 import { equipGroup, equipMatch, money, num, scoreLoad, titleCase } from "@/lib/score";
@@ -413,6 +415,7 @@ function applyFallback(
   const loads = [...liveLoads];
   for (const status of nextStatuses) {
     if (status.ok) continue;
+    if (status.id === "dat" && status.badge === "NOT CONNECTED") continue;
     const cachedLoads = (cached?.loads ?? []).filter(
       (load) => load.source.startsWith(status.board.split(" ")[0]) || load.source === status.board || sourceMatch(load.source, status.id),
     );
@@ -423,6 +426,9 @@ function applyFallback(
       status.withRate = cachedLoads.filter((l) => l.postedRate).length;
       status.fetchedAt = cached?.fetchedAt ?? status.fetchedAt;
       status.note = `${status.note} Showing last cached live snapshot from ${cached?.fetchedAt ?? "earlier run"}.`;
+    } else if (status.id === "dat") {
+      status.loads = 0;
+      status.note = `${status.note} No sample DAT loads are substituted.`;
     } else {
       const sample = SAMPLE_LOADS.filter((load) => sourceMatch(load.source, status.id));
       for (const load of sample) loads.push({ ...load, sourceKind: "sample" });
@@ -439,7 +445,45 @@ function sourceMatch(source: string, id: string): boolean {
   if (id === "trulos") return source === "Trulos";
   if (id === "tql") return source.startsWith("TQL");
   if (id === "l123") return source === "123Loadboard";
+  if (id === "dat") return source === "DAT One";
   return false;
+}
+
+async function fetchDat(city: string, state: string, equipment: string): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+  const connector = await datConnectorStatus(false);
+  const status: SourceStatus = {
+    id: "dat",
+    board: "DAT One",
+    url: "https://one.dat.com/",
+    kind: connector.configured ? "live" : "sample",
+    ok: false,
+    loads: 0,
+    withRate: 0,
+    fetchedAt: connector.checkedAt,
+    note: connector.note,
+    badge: connector.badge,
+  };
+  if (!connector.configured) {
+    status.note = "DAT One is not connected. Add DAT API credentials in App Secrets to merge live DAT loads into this board.";
+    return { loads: [], status };
+  }
+  try {
+    const loads = await fetchDatLoads(city, state, equipment);
+    status.ok = true;
+    status.kind = "live";
+    status.badge = "LIVE";
+    status.loads = loads.length;
+    status.withRate = loads.filter((load) => load.postedRate).length;
+    status.fetchedAt = new Date().toISOString();
+    status.note = "Live DAT One Freight Search results, normalized into the shared HaulDesk load schema.";
+    return { loads, status };
+  } catch (error) {
+    status.ok = false;
+    status.kind = "cached";
+    status.badge = "AUTH FAILED";
+    status.note = `DAT One fetch failed: ${error instanceof Error ? error.message : "unknown error"}`;
+    return { loads: [], status };
+  }
 }
 
 export async function scoutLoads(options: {
@@ -452,7 +496,7 @@ export async function scoutLoads(options: {
   const parsed = parseOrigin(options.origin) ?? { city: "Chicago", state: "IL" };
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
   const origin = `${parsed.city}, ${parsed.state}`;
-  const key = `${origin}|${options.equipment}|${options.targetRpm}|${options.maxDeadhead}`;
+  const key = `v3|${origin}|${options.equipment}|${options.targetRpm}|${options.maxDeadhead}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
@@ -466,6 +510,9 @@ export async function scoutLoads(options: {
       cached &&
       cached.origin === origin &&
       cached.equipment === options.equipment &&
+      cached.summary?.duplicatesMerged != null &&
+      Array.isArray(cached.topPicks) &&
+      cached.sources.some((source) => source.id === "dat") &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
     ) {
       memory.scoutMemo = { key, at: Date.now(), result: cached };
@@ -473,15 +520,31 @@ export async function scoutLoads(options: {
     }
 
     const truck = geocode(parsed.city, parsed.state);
-    const [trulos, tql, l123] = await Promise.all([
+    const [trulos, tql, l123, dat] = await Promise.all([
       fetchTrulos(parsed.state),
       fetchTql(parsed.city, parsed.state),
       fetch123(parsed.city, parsed.state),
+      fetchDat(parsed.city, parsed.state, options.equipment),
     ]);
-    const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads];
-    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status], cached);
-    const loads = enrich(fallback.loads, truck, options.equipment, options.targetRpm, options.maxDeadhead);
+    const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads];
+    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status], cached);
+    const enriched = enrich(fallback.loads, truck, options.equipment, options.targetRpm, options.maxDeadhead);
+    const merged = mergeCrossPlatformLoads(enriched);
+    const loads = merged.loads
+      .map((load) => {
+        const postedRate = load.postedRate;
+        const loadedMiles = load.loadedMiles;
+        const deadheadMiles = load.deadheadMiles;
+        load.loadedRpm = postedRate && loadedMiles ? Math.round((postedRate / loadedMiles) * 100) / 100 : null;
+        load.allInRpm =
+          postedRate && loadedMiles
+            ? Math.round((postedRate / (loadedMiles + (deadheadMiles ?? 0))) * 100) / 100
+            : null;
+        return scoreLoad(load, options.targetRpm, options.maxDeadhead);
+      })
+      .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
     const rated = loads.filter((l) => l.postedRate);
+    const topPicks = rated.slice(0, 5);
     const result: ScoutResult = {
       fetchedAt: new Date().toISOString(),
       origin,
@@ -491,6 +554,7 @@ export async function scoutLoads(options: {
       truck,
       sources: fallback.statuses,
       loads,
+      topPicks,
       summary: {
         total: loads.length,
         withRate: rated.length,
@@ -501,6 +565,7 @@ export async function scoutLoads(options: {
           return best == null ? load.allInRpm : Math.max(best, load.allInRpm);
         }, null),
         targetMatches: loads.filter((l) => l.equipmentMatch >= 0.9).length,
+        duplicatesMerged: merged.duplicatesMerged,
       },
     };
     await writeCache(result).catch(() => undefined);

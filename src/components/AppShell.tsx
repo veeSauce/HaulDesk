@@ -39,9 +39,33 @@ function fmtTime(value: string | null | undefined) {
   return new Date(value).toLocaleString();
 }
 
-function Badge({ kind }: { kind: string }) {
-  return <span className={`badge ${kind}`}>{kind}</span>;
+function fmtTotalPrice(value: number) {
+  const rounded = Math.round(value * 100) / 100;
+  return `$${rounded.toLocaleString("en-US", { maximumFractionDigits: rounded % 1 ? 2 : 0 })} total`;
 }
+
+function mileageBreakdown(load: LoadRecord) {
+  const loaded = load.loadedMiles;
+  const deadhead = load.deadheadMiles;
+  const total = loaded != null && deadhead != null ? loaded + deadhead : loaded;
+  const rpm = load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}/mi all-in` : "all-in rate unavailable";
+  return `${loaded ?? "—"} loaded mi + ${deadhead ?? "—"} DH mi = ${total ?? "—"} mi · ${rpm}`;
+}
+
+function Badge({ kind }: { kind: string }) {
+  const cls = kind.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  return <span className={`badge ${cls}`}>{kind}</span>;
+}
+
+type DatConnector = {
+  configured: boolean;
+  connected: boolean;
+  badge: string;
+  note: string;
+  authMode: string;
+  userEmailSet: boolean;
+  checkedAt: string;
+};
 
 export function AppShell() {
   const [tab, setTab] = useState<Tab>("dispatcher");
@@ -73,6 +97,10 @@ export function AppShell() {
   const [billing, setBilling] = useState<BillingState | null>(null);
   const [billingOpen, setBillingOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [datOpen, setDatOpen] = useState(false);
+  const [datConnector, setDatConnector] = useState<DatConnector | null>(null);
+  const [datTesting, setDatTesting] = useState(false);
+  const [datTestNote, setDatTestNote] = useState("");
   const [listening, setListening] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
@@ -123,11 +151,34 @@ export function AppShell() {
     if (res.ok) setBilling(data);
   }, []);
 
+  const loadDatConnector = useCallback(async () => {
+    const res = await fetch("/api/connectors/status");
+    const data = await res.json();
+    if (res.ok) setDatConnector(data.dat ?? null);
+  }, []);
+
+  const testDatConnection = useCallback(async () => {
+    setDatTesting(true);
+    setDatTestNote("");
+    try {
+      const res = await fetch("/api/connectors/dat/test", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "DAT connection test failed");
+      setDatConnector(data.dat ?? null);
+      setDatTestNote(data.dat?.note || "DAT connection test finished.");
+    } catch (err) {
+      setDatTestNote(err instanceof Error ? err.message : "DAT connection test failed");
+    } finally {
+      setDatTesting(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadScout(true);
     loadFleet();
     loadEvents();
     loadBilling();
+    loadDatConnector();
     // Initial live scout only; later refreshes use the Scout Live Loads button.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -147,16 +198,21 @@ export function AppShell() {
       if (filterEquip !== "all" && load.equipmentGroup !== filterEquip && !(filterEquip === "van" && load.equipmentGroup === "van_or_reefer")) return false;
       if (filterRpm && (load.allInRpm ?? 0) < Number(filterRpm)) return false;
       if (filterDh && (load.deadheadMiles ?? 9999) > Number(filterDh)) return false;
-      if (filterSource !== "all" && load.source !== filterSource) return false;
+      if (filterSource !== "all") {
+        const boards = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
+        if (!boards.includes(filterSource)) return false;
+      }
       if (search) {
-        const blob = `${load.originCity} ${load.destCity} ${load.broker} ${load.equipment} ${load.source}`.toLowerCase();
+        const blob = `${load.originCity} ${load.destCity} ${load.broker} ${load.equipment} ${load.source} ${(load.seenOn ?? []).join(" ")}`.toLowerCase();
         if (!blob.includes(search.toLowerCase())) return false;
       }
       return true;
     });
   }, [scout, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search]);
 
-  const topPicks = (scout?.loads ?? []).filter((l) => l.postedRate).slice(0, 3);
+  const topPicks = scout?.topPicks?.length
+    ? scout.topPicks.slice(0, 5)
+    : (scout?.loads ?? []).filter((l) => l.postedRate).slice(0, 5);
   const driver = fleet.find((d) => d.id === selectedDriver) ?? fleet[0];
   const concerns = fleet.flatMap((d) => d.concerns.filter((c) => c.severity !== "info"));
   const atRisk = fleet.filter((d) => d.etaStatus === "At Risk" || d.etaStatus === "Delayed").length;
@@ -373,7 +429,7 @@ export function AppShell() {
                   <div className="grow">
                     <h2 style={{ margin: 0 }}>Live load scouting</h2>
                     <p className="muted small" style={{ margin: "4px 0 0" }}>
-                      Public boards only. Last refresh {fmtTime(scout?.fetchedAt)}. Cached results stay labeled.
+                      Public boards plus DAT One when connected. Last refresh {fmtTime(scout?.fetchedAt)}. Cached results stay labeled.
                     </p>
                   </div>
                   <button className="primary" onClick={() => loadScout(true)} disabled={scouting}>
@@ -396,6 +452,7 @@ export function AppShell() {
                     <option>Trulos</option>
                     <option>TQL Carrier Dashboard</option>
                     <option>123Loadboard</option>
+                    <option>DAT One</option>
                   </select>
                 </div>
                 <div className="kpis">
@@ -404,17 +461,45 @@ export function AppShell() {
                   <div className="kpi"><b>{scout?.summary.topAllInRpm != null ? `$${scout.summary.topAllInRpm.toFixed(2)}` : "—"}</b><span>Top all-in RPM</span></div>
                   <div className="kpi"><b>{atRisk}</b><span>Drivers at risk / delayed</span></div>
                 </div>
+                <p className="small muted" style={{ margin: 0 }}>
+                  {scout?.summary.duplicatesMerged ?? 0} cross-platform duplicates merged
+                </p>
                 <div className="sources">
                   {(scout?.sources ?? []).map((source) => (
                     <div className="source" key={source.id}>
                       <div className="row">
                         <strong>{source.board}</strong>
-                        <Badge kind={source.kind} />
+                        <Badge kind={source.id === "dat" ? (source.badge || datConnector?.badge || source.kind) : source.kind} />
                       </div>
                       <p className="small muted">{source.loads} loads · {source.withRate} with rate</p>
                       <p className="small muted">{source.note}</p>
+                      {source.id === "dat" ? (
+                        <div className="row" style={{ marginTop: 8 }}>
+                          <button className="primary" onClick={() => setDatOpen(true)}>
+                            {datConnector?.configured ? "DAT One settings" : "Connect DAT One"}
+                          </button>
+                          <button className="ghost" onClick={testDatConnection} disabled={datTesting}>
+                            {datTesting ? "Testing…" : "Test Connection"}
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   ))}
+                  {!(scout?.sources ?? []).some((source) => source.id === "dat") ? (
+                    <div className="source">
+                      <div className="row">
+                        <strong>DAT One</strong>
+                        <Badge kind={datConnector?.badge || "NOT CONNECTED"} />
+                      </div>
+                      <p className="small muted">{datConnector?.note || "DAT One is not connected."}</p>
+                      <div className="row" style={{ marginTop: 8 }}>
+                        <button className="primary" onClick={() => setDatOpen(true)}>Connect DAT One</button>
+                        <button className="ghost" onClick={testDatConnection} disabled={datTesting}>
+                          {datTesting ? "Testing…" : "Test Connection"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               </section>
 
@@ -424,8 +509,12 @@ export function AppShell() {
                   {topPicks.map((load) => (
                     <div className="pick" key={load.id}>
                       <strong>{load.originCity}, {load.originState} → {load.destCity}, {load.destState}</strong>
-                      <div className="small">${load.allInRpm?.toFixed(2)}/mi all-in · DH {load.deadheadMiles} mi</div>
+                      <div className="pick-pay">
+                        <b>{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
+                        <span>{mileageBreakdown(load)}</span>
+                      </div>
                       <div className="small muted">{load.broker} · score {load.qualityScore}</div>
+                      <div className="small muted">{load.source}{load.alsoOn?.length ? ` · also on ${load.alsoOn.join(", ")}` : ""}</div>
                       <div className="row" style={{ marginTop: 8 }}>
                         <Badge kind={load.sourceKind} />
                         <button className="ghost" onClick={() => setAssignLoadId(load.id)}>Assign</button>
@@ -495,7 +584,10 @@ export function AppShell() {
                           <td>{load.deadheadMiles ?? "—"}</td>
                           <td>{load.loadedMiles ?? "—"}</td>
                           <td>{load.broker}</td>
-                          <td>{load.source} <Badge kind={load.sourceKind} /></td>
+                          <td>
+                            {load.source} <Badge kind={load.sourceKind} />
+                            {load.alsoOn?.length ? <span className="also-on">Also on {load.alsoOn.join(", ")}</span> : null}
+                          </td>
                           <td><button className="ghost" onClick={() => setAssignLoadId(load.id)}>Assign</button></td>
                         </tr>
                       ))}
@@ -666,6 +758,36 @@ export function AppShell() {
           {voiceNote ? <p className="small muted" style={{ padding: "0 12px 10px" }}>{voiceNote}</p> : null}
         </aside>
       </div>
+
+      {datOpen ? (
+        <div className="modal-backdrop" onClick={() => setDatOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row">
+              <h2 style={{ margin: 0 }}>Connect DAT One</h2>
+              <button className="ghost" onClick={() => setDatOpen(false)}>Close</button>
+            </div>
+            <p className="small muted">
+              DAT credentials stay on the server. Add them in App Secrets; this screen never asks for a key or password.
+            </p>
+            <div className="row" style={{ margin: "10px 0" }}>
+              <Badge kind={datConnector?.badge || "NOT CONNECTED"} />
+              <span className="small muted">{datConnector?.note}</span>
+            </div>
+            <ul className="small">
+              <li>Set <span className="mono">DAT_API_KEY</span>, or both <span className="mono">DAT_CLIENT_ID</span> and <span className="mono">DAT_CLIENT_SECRET</span>.</li>
+              <li>Optional: <span className="mono">DAT_USER_EMAIL</span> when DAT requires a user token.</li>
+              <li>After the secrets are saved, use Test Connection. Live DAT loads then merge into All sources, the unified table, summary counts, and AI Top Picks.</li>
+            </ul>
+            <div className="row">
+              <button className="primary" onClick={testDatConnection} disabled={datTesting}>
+                {datTesting ? "Testing…" : "Test Connection"}
+              </button>
+              <button className="ghost" onClick={() => setDatOpen(false)}>Done</button>
+            </div>
+            {datTestNote ? <p className="small">{datTestNote}</p> : null}
+          </div>
+        </div>
+      ) : null}
 
       {billingOpen ? (
         <div className="modal-backdrop" onClick={() => setBillingOpen(false)}>

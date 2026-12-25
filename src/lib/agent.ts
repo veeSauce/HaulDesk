@@ -15,7 +15,8 @@ function money(n: number | null | undefined): string {
 
 function describeLoad(load: LoadRecord): string {
   const rpm = load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}/mi all-in` : load.rateNote;
-  return `${load.originCity}, ${load.originState} → ${load.destCity}, ${load.destState} · ${load.equipment} · ${rpm} · DH ${load.deadheadMiles ?? "?"} mi · ${load.source} (${load.sourceKind}) · score ${load.qualityScore}`;
+  const also = load.alsoOn?.length ? ` · also on ${load.alsoOn.join(", ")}` : "";
+  return `${load.originCity}, ${load.originState} → ${load.destCity}, ${load.destState} · ${load.equipment} · ${rpm} · DH ${load.deadheadMiles ?? "?"} mi · ${load.source} (${load.sourceKind})${also} · score ${load.qualityScore}`;
 }
 
 async function ensureScout(): Promise<ScoutResult> {
@@ -118,7 +119,7 @@ async function heuristicAnswer(query: string): Promise<AgentAnswer> {
     `Agent ranked ${scout.loads.length} scouted loads; top pick ${top[0] ? describeLoad(top[0]) : "none"}.`,
     "info",
   );
-  const liveNote = `${scout.summary.liveLoads} live / ${scout.summary.sampleLoads} sample of ${scout.summary.total} loads, scouted ${scout.fetchedAt}.`;
+  const liveNote = `${scout.summary.liveLoads} live / ${scout.summary.sampleLoads} sample of ${scout.summary.total} loads, ${scout.summary.duplicatesMerged ?? 0} cross-platform duplicates merged, scouted ${scout.fetchedAt}.`;
   if (/\b(best|find|load|rpm|deadhead|chicago|van|reefer)\b/.test(lower) || matches.length) {
     return {
       answer: `Top matches from the current scout (${liveNote}): ${top.map(describeLoad).join(" · ")}`,
@@ -127,7 +128,9 @@ async function heuristicAnswer(query: string): Promise<AgentAnswer> {
     };
   }
 
-  const picks = scout.loads.slice(0, 3).map(describeLoad).join(" · ");
+  const picks = (scout.topPicks?.length ? scout.topPicks : scout.loads.filter((load) => load.postedRate).slice(0, 5))
+    .map(describeLoad)
+    .join(" · ");
   const risks = fleet.filter((d) => d.etaStatus !== "On Time" && d.etaStatus !== "Idle").map((d) => d.name);
   return {
     answer: `Operations snapshot: ${liveNote} Top picks: ${picks || "none yet"}. ETA watch: ${risks.length ? risks.join(", ") : "all active drivers currently On Time or Idle"}. Ask about loads, late drivers, weather, or a USDOT/MC number.`,

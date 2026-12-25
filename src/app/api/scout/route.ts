@@ -27,7 +27,7 @@ export async function GET(request: Request) {
     const live = result.sources.filter((s) => s.kind === "live" && s.ok).map((s) => s.board);
     await logEvent(
       "scout",
-      `Scouted ${result.summary.total} loads from ${origin}. Live boards: ${live.join(", ") || "none"}. Sample/cached fallbacks labeled in the table.`,
+      `Scouted ${result.summary.total} loads from ${origin}. Live boards: ${live.join(", ") || "none"}. Merged ${result.summary.duplicatesMerged} cross-platform duplicates. Sample/cached fallbacks labeled in the table.`,
       result.summary.liveLoads ? "info" : "warning",
     );
     await refreshAgentWatch().catch(() => undefined);

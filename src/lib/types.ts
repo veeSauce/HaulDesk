@@ -23,6 +23,8 @@ export type LoadRecord = {
   loadedRpm: number | null;
   allInRpm: number | null;
   broker: string;
+  seenOn?: string[];
+  alsoOn?: string[];
   qualityScore: number;
   scoreBasis: string;
   scoreBreakdown: Record<string, number>;
@@ -42,6 +44,7 @@ export type SourceStatus = {
   withRate: number;
   fetchedAt: string | null;
   note: string;
+  badge?: string;
 };
 
 export type ScoutResult = {
@@ -53,6 +56,7 @@ export type ScoutResult = {
   truck: { lat: number; lon: number } | null;
   sources: SourceStatus[];
   loads: LoadRecord[];
+  topPicks: LoadRecord[];
   summary: {
     total: number;
     withRate: number;
@@ -60,6 +64,7 @@ export type ScoutResult = {
     sampleLoads: number;
     topAllInRpm: number | null;
     targetMatches: number;
+    duplicatesMerged: number;
   };
 };
 
