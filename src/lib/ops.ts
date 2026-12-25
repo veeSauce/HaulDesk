@@ -1,6 +1,7 @@
 import { sql } from "@/lib/db";
 import { corridorById } from "@/lib/corridors";
 import { geocode, interpolateRoute, roadMi, routeMiles } from "@/lib/geo";
+import { liveEldVehicles, type EldVehicle } from "@/lib/eld";
 import { alertsForStates, weatherDelayMinutes } from "@/lib/weather";
 import type {
   AgentEvent,
@@ -151,7 +152,7 @@ function etaStatus(eta: Date | null, expected: string | null, delayMin: number):
   return "On Time";
 }
 
-export async function liveFleet(): Promise<LiveDriver[]> {
+async function simulatedFleet(): Promise<LiveDriver[]> {
   const [drivers, assignments] = await Promise.all([listDrivers(), activeAssignments()]);
   const byDriver = new Map(assignments.map((a) => [a.driverId, a]));
   const now = Date.now();
@@ -257,8 +258,8 @@ export async function liveFleet(): Promise<LiveDriver[]> {
 
     return {
       ...driver,
-      telemetryKind: "simulated",
-      telemetryLabel: "Live Simulated ELD Telemetry — ready for Motive/Samsara feed",
+      telemetryKind: "simulated" as const,
+      telemetryLabel: "ELD: Simulated — corridor position, not a live GPS device",
       corridor,
       position: { ...point, speedMph: Number(speedMph.toFixed(1)), progress },
       assignment,
@@ -271,6 +272,114 @@ export async function liveFleet(): Promise<LiveDriver[]> {
       hosDutyRemainingMinLive: hosDuty,
     };
   });
+}
+
+function normKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function matchVehicle(driver: LiveDriver, vehicles: EldVehicle[], used: Set<string>): EldVehicle | null {
+  const truck = normKey(driver.truckNumber);
+  const name = normKey(driver.name);
+  const found = vehicles.find((vehicle) => {
+    if (used.has(vehicle.id)) return false;
+    const number = normKey(vehicle.vehicleNumber || vehicle.name);
+    const driverName = normKey(vehicle.driverName);
+    return (truck && number && (number === truck || number.includes(truck) || truck.includes(number))) || (name && driverName && driverName === name);
+  });
+  return found ?? null;
+}
+
+function applyLiveVehicle(driver: LiveDriver, vehicle: EldVehicle, providerLabel: string): LiveDriver {
+  const concerns = driver.concerns.filter((concern) => concern.category !== "eld" && concern.category !== "speed");
+  if (vehicle.speedMph >= 67) {
+    concerns.push({
+      id: `${driver.id}-speed`,
+      driverId: driver.id,
+      severity: "warning",
+      category: "speed",
+      title: "Speed / harsh-event watch",
+      detail: `Live speed ${vehicle.speedMph.toFixed(0)} mph from ${providerLabel}.`,
+    });
+  }
+  concerns.push({
+    id: `${driver.id}-eld`,
+    driverId: driver.id,
+    severity: "info",
+    category: "eld",
+    title: `ELD: Live (${providerLabel})`,
+    detail: `Live location from ${providerLabel}${vehicle.locatedAt ? ` at ${vehicle.locatedAt}` : ""}.`,
+  });
+  return {
+    ...driver,
+    telemetryKind: "live",
+    telemetryLabel: `ELD: Live (${providerLabel}) — location from the connected provider`,
+    position: {
+      lat: vehicle.lat,
+      lon: vehicle.lon,
+      heading: vehicle.heading,
+      speedMph: Number(vehicle.speedMph.toFixed(1)),
+      progress: driver.position.progress,
+    },
+    concerns,
+  };
+}
+
+function liveOnlyDriver(vehicle: EldVehicle, providerLabel: string, template: LiveDriver): LiveDriver {
+  const id = `eld-${vehicle.id}`;
+  return {
+    ...template,
+    id,
+    name: vehicle.driverName || vehicle.name || "ELD vehicle",
+    truckNumber: vehicle.vehicleNumber || vehicle.name || vehicle.id,
+    equipment: "ELD vehicle",
+    homeBase: "ELD",
+    phone: "",
+    dutyStatus: vehicle.speedMph > 3 ? "driving" : "available",
+    telemetryKind: "live",
+    telemetryLabel: `ELD: Live (${providerLabel}) — location from the connected provider`,
+    position: {
+      lat: vehicle.lat,
+      lon: vehicle.lon,
+      heading: vehicle.heading,
+      speedMph: Number(vehicle.speedMph.toFixed(1)),
+      progress: 0,
+    },
+    assignment: null,
+    remainingMiles: null,
+    etaIso: null,
+    etaStatus: "Idle",
+    concerns: [
+      {
+        id: `${id}-eld`,
+        driverId: id,
+        severity: "info",
+        category: "eld",
+        title: `ELD: Live (${providerLabel})`,
+        detail: `Live vehicle ${vehicle.vehicleNumber || vehicle.name} from ${providerLabel}.`,
+      },
+    ],
+  };
+}
+
+export async function liveFleet(): Promise<LiveDriver[]> {
+  const simulated = await simulatedFleet();
+  const live = await liveEldVehicles().catch(() => null);
+  if (!live?.live) return simulated;
+  const used = new Set<string>();
+  const merged = simulated.map((driver) => {
+    const vehicle = matchVehicle(driver, live.vehicles, used);
+    if (!vehicle) return driver;
+    used.add(vehicle.id);
+    return applyLiveVehicle(driver, vehicle, live.providerLabel);
+  });
+  const template = simulated[0];
+  if (!template) return merged;
+  for (const vehicle of live.vehicles) {
+    if (used.has(vehicle.id)) continue;
+    merged.push(liveOnlyDriver(vehicle, live.providerLabel, template));
+  }
+  return merged;
 }
 
 export async function assignLoad(driverId: string, load: LoadRecord): Promise<AssignmentRecord> {

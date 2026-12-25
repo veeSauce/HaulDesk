@@ -16,14 +16,21 @@ export async function GET(request: Request) {
   const equipment = (url.searchParams.get("equipment") ?? "van").slice(0, 20);
   const targetRpm = clamp(Number(url.searchParams.get("targetRpm") ?? "2.25"), 0.5, 8, 2.25);
   const maxDeadhead = clamp(Number(url.searchParams.get("maxDeadhead") ?? "100"), 10, 400, 100);
+  const pickupRaw = (url.searchParams.get("pickupDate") ?? "").slice(0, 10);
+  const pickupDate = /^\d{4}-\d{2}-\d{2}$/.test(pickupRaw) ? pickupRaw : "";
   try {
     if (!refresh) {
       const cached = await latestScout();
-      if (cached && cached.origin.toLowerCase() === origin.toLowerCase()) {
+      if (
+        cached &&
+        cached.origin.toLowerCase() === origin.toLowerCase() &&
+        (cached.pickupDate || "") === pickupDate &&
+        cached.cargoSchema === 1
+      ) {
         return Response.json(cached, { headers: { "cache-control": "no-store" } });
       }
     }
-    const result = await scoutLoads({ origin, equipment, targetRpm, maxDeadhead, refresh: true });
+    const result = await scoutLoads({ origin, equipment, targetRpm, maxDeadhead, pickupDate, refresh: true });
     const live = result.sources.filter((s) => s.kind === "live" && s.ok).map((s) => s.board);
     await logEvent(
       "scout",

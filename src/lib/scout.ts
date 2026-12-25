@@ -1,8 +1,10 @@
 import { SAMPLE_LOADS } from "@/data/sample-loads";
+import { cleanCargoNote, parseLength, parsePostedLoadSize, trulosCargoNote } from "@/lib/cargo";
 import { datConnectorStatus, fetchDatLoads } from "@/lib/dat";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
+import { filterLoadsByPickupDate } from "@/lib/pickup";
 import { BROWSER_UA, publicFetch } from "@/lib/http";
 import { equipGroup, equipMatch, money, num, scoreLoad, titleCase } from "@/lib/score";
 import type { LoadRecord, ScoutResult, SourceKind, SourceStatus } from "@/lib/types";
@@ -25,6 +27,7 @@ type RawLoad = Omit<
 const memory = globalThis as unknown as {
   scoutMemo?: { key: string; at: number; result: ScoutResult };
   scoutInflight?: Promise<ScoutResult>;
+  scoutInflightKey?: string;
 };
 
 function decodeHtml(value: string): string {
@@ -109,8 +112,11 @@ async function fetchTrulos(state: string): Promise<{ loads: RawLoad[]; status: S
           destCity: titleCase(String(row.DestinationCity ?? "")),
           destState: String(row.DestinationState ?? "").toUpperCase(),
           equipment: String(row.Equipment ?? ""),
-          loadSize: String(row.loadSize ?? ""),
+          loadSize: String(row.loadSize ?? "").trim(),
           weightLbs: weight != null && weight < 100 ? weight * 1000 : weight,
+          lengthFt: null,
+          lengthLabel: "",
+          commodity: trulosCargoNote(row.comment),
           pickupDate: parsePickup(String(row.PickupDate ?? "")),
           loadedMiles: null,
           loadedMilesBasis: "",
@@ -135,7 +141,7 @@ async function fetchTrulos(state: string): Promise<{ loads: RawLoad[]; status: S
   }
 }
 
-async function fetchTql(city: string, state: string): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+async function fetchTql(city: string, state: string, pickupDate?: string): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const fetchedAt = new Date().toISOString();
   const status: SourceStatus = {
     id: "tql",
@@ -157,7 +163,7 @@ async function fetchTql(city: string, state: string): Promise<{ loads: RawLoad[]
       DestState: "",
       IsActive: true,
       IsFavorite: 0,
-      LoadDate: `${new Date().toISOString().slice(0, 10)}T00:00:00`,
+      LoadDate: `${pickupDate || new Date().toISOString().slice(0, 10)}T00:00:00`,
       OriginCity: city,
       OriginCityID: "",
       OriginRadius: "250",
@@ -198,6 +204,7 @@ async function fetchTql(city: string, state: string): Promise<{ loads: RawLoad[]
       const miles = num(row.Miles);
       const id = String(row.PostIdReferenceNumber ?? row.LoadPostingId ?? "");
       const equipment = `${trailer.TrailerType ?? ""}${size.TrailerSize ? ` / ${size.TrailerSize}` : ""}`.trim();
+      const length = parseLength(size.TrailerSize);
       loads.push({
         id: `tql-${id}`,
         source: "TQL Carrier Dashboard",
@@ -209,8 +216,11 @@ async function fetchTql(city: string, state: string): Promise<{ loads: RawLoad[]
         destCity: titleCase(String(drop.City ?? dest.City ?? "")),
         destState: String(drop.State ?? dest.StateCode ?? "").toUpperCase(),
         equipment,
-        loadSize: String(row.Mode ?? ""),
+        loadSize: String(row.Mode ?? "").trim(),
         weightLbs: num(row.Weight),
+        lengthFt: length.lengthFt,
+        lengthLabel: length.lengthLabel,
+        commodity: cleanCargoNote(row.CommoditySummary, row.LoadRequirementSummary, row.LoadInstructions, row.SpecialInstruction, row.Notes),
         pickupDate: parsePickup(String(row.LoadDate ?? "")),
         loadedMiles: miles,
         loadedMilesBasis: miles ? "posted by TQL" : "",
@@ -287,7 +297,9 @@ async function fetch123(city: string, state: string): Promise<{ loads: RawLoad[]
     const origin = splitCityState(row.origin ?? "");
     const dest = splitCityState(row.dest ?? "");
     const miles = num((row.miles ?? "").replace(/^Miles\s*/i, ""));
-    const weightMatch = (row["size-weight"] ?? "").match(/([\d,]+)\s*lbs/i);
+    const sizeWeight = row["size-weight"] ?? "";
+    const weightMatch = sizeWeight.match(/([\d,]+)\s*lbs/i);
+    const length = parseLength(sizeWeight);
     const equipment = (row.equip ?? "").replace(/^Equipment type\s*/i, "");
     const pickup = parsePickup(row.pickup ?? "");
     const key = `${origin.city}|${origin.state}|${dest.city}|${dest.state}|${pickup}|${miles}|${equipment}`;
@@ -304,8 +316,11 @@ async function fetch123(city: string, state: string): Promise<{ loads: RawLoad[]
       destCity: dest.city,
       destState: dest.state,
       equipment,
-      loadSize: / LTL/.test(` ${row["size-weight"] ?? ""}`) ? "LTL" : "TL",
+      loadSize: parsePostedLoadSize(sizeWeight),
       weightLbs: weightMatch ? num(weightMatch[1]) : null,
+      lengthFt: length.lengthFt,
+      lengthLabel: length.lengthLabel,
+      commodity: cleanCargoNote(row.commodity, row.notes, row.details && !/sign up|sign in/i.test(row.details) ? row.details : ""),
       pickupDate: pickup,
       loadedMiles: miles,
       loadedMilesBasis: miles ? "posted by 123Loadboard" : "",
@@ -372,6 +387,10 @@ function enrich(
           : null;
       const load: LoadRecord = {
         ...rawLoad,
+        loadSize: String(rawLoad.loadSize ?? "").trim(),
+        lengthFt: rawLoad.lengthFt ?? null,
+        lengthLabel: rawLoad.lengthLabel ?? "",
+        commodity: rawLoad.commodity ?? "",
         equipmentGroup: group,
         equipmentMatch: match,
         deadheadMiles,
@@ -449,7 +468,7 @@ function sourceMatch(source: string, id: string): boolean {
   return false;
 }
 
-async function fetchDat(city: string, state: string, equipment: string): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const connector = await datConnectorStatus(false);
   const status: SourceStatus = {
     id: "dat",
@@ -468,7 +487,7 @@ async function fetchDat(city: string, state: string, equipment: string): Promise
     return { loads: [], status };
   }
   try {
-    const loads = await fetchDatLoads(city, state, equipment);
+    const loads = await fetchDatLoads(city, state, equipment, pickupDate);
     status.ok = true;
     status.kind = "live";
     status.badge = "LIVE";
@@ -491,17 +510,19 @@ export async function scoutLoads(options: {
   equipment: string;
   targetRpm: number;
   maxDeadhead: number;
+  pickupDate?: string;
   refresh?: boolean;
 }): Promise<ScoutResult> {
   const parsed = parseOrigin(options.origin) ?? { city: "Chicago", state: "IL" };
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
   const origin = `${parsed.city}, ${parsed.state}`;
-  const key = `v3|${origin}|${options.equipment}|${options.targetRpm}|${options.maxDeadhead}`;
+  const pickupDate = options.pickupDate && /^\d{4}-\d{2}-\d{2}$/.test(options.pickupDate) ? options.pickupDate : "";
+  const key = `v5|${origin}|${options.equipment}|${options.targetRpm}|${options.maxDeadhead}|${pickupDate}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
   }
-  if (memory.scoutInflight && !options.refresh) return memory.scoutInflight;
+  if (memory.scoutInflight && memory.scoutInflightKey === key && !options.refresh) return memory.scoutInflight;
 
   const run = (async () => {
     const cached = await readCache().catch(() => null);
@@ -510,9 +531,11 @@ export async function scoutLoads(options: {
       cached &&
       cached.origin === origin &&
       cached.equipment === options.equipment &&
+      (cached.pickupDate || "") === pickupDate &&
       cached.summary?.duplicatesMerged != null &&
       Array.isArray(cached.topPicks) &&
       cached.sources.some((source) => source.id === "dat") &&
+      cached.cargoSchema === 1 &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
     ) {
       memory.scoutMemo = { key, at: Date.now(), result: cached };
@@ -522,9 +545,9 @@ export async function scoutLoads(options: {
     const truck = geocode(parsed.city, parsed.state);
     const [trulos, tql, l123, dat] = await Promise.all([
       fetchTrulos(parsed.state),
-      fetchTql(parsed.city, parsed.state),
+      fetchTql(parsed.city, parsed.state, pickupDate),
       fetch123(parsed.city, parsed.state),
-      fetchDat(parsed.city, parsed.state, options.equipment),
+      fetchDat(parsed.city, parsed.state, options.equipment, pickupDate),
     ]);
     const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads];
     const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status], cached);
@@ -543,7 +566,8 @@ export async function scoutLoads(options: {
         return scoreLoad(load, options.targetRpm, options.maxDeadhead);
       })
       .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
-    const rated = loads.filter((l) => l.postedRate);
+    const dated = filterLoadsByPickupDate(loads, pickupDate);
+    const rated = dated.filter((l) => l.postedRate);
     const topPicks = rated.slice(0, 5);
     const result: ScoutResult = {
       fetchedAt: new Date().toISOString(),
@@ -551,20 +575,22 @@ export async function scoutLoads(options: {
       equipment: options.equipment,
       targetRpm: options.targetRpm,
       maxDeadhead: options.maxDeadhead,
+      pickupDate,
+      cargoSchema: 1,
       truck,
       sources: fallback.statuses,
-      loads,
+      loads: dated,
       topPicks,
       summary: {
-        total: loads.length,
+        total: dated.length,
         withRate: rated.length,
-        liveLoads: loads.filter((l) => l.sourceKind === "live").length,
-        sampleLoads: loads.filter((l) => l.sourceKind === "sample").length,
+        liveLoads: dated.filter((l) => l.sourceKind === "live").length,
+        sampleLoads: dated.filter((l) => l.sourceKind === "sample").length,
         topAllInRpm: rated.reduce<number | null>((best, load) => {
           if (load.allInRpm == null) return best;
           return best == null ? load.allInRpm : Math.max(best, load.allInRpm);
         }, null),
-        targetMatches: loads.filter((l) => l.equipmentMatch >= 0.9).length,
+        targetMatches: dated.filter((l) => l.equipmentMatch >= 0.9).length,
         duplicatesMerged: merged.duplicatesMerged,
       },
     };
@@ -573,8 +599,10 @@ export async function scoutLoads(options: {
     return result;
   })();
 
+  memory.scoutInflightKey = key;
   memory.scoutInflight = run.finally(() => {
     memory.scoutInflight = undefined;
+    memory.scoutInflightKey = undefined;
   });
   return memory.scoutInflight;
 }

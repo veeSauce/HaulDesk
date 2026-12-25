@@ -142,6 +142,9 @@ function richness(load: LoadRecord): number {
   if (load.loadedMiles && !/estimated/i.test(load.loadedMilesBasis)) score += 15;
   if (load.pickupDate) score += 8;
   if (load.weightLbs) score += 4;
+  if (load.lengthFt || load.lengthLabel) score += 2;
+  if (load.commodity) score += 2;
+  if (load.loadSize) score += 1;
   score += load.qualityScore;
   return score;
 }
@@ -171,6 +174,10 @@ function fillFrom(keep: LoadRecord, other: LoadRecord): LoadRecord {
   }
   if (!next.pickupDate && other.pickupDate) next.pickupDate = other.pickupDate;
   if (next.weightLbs == null && other.weightLbs != null) next.weightLbs = other.weightLbs;
+  if (!next.loadSize && other.loadSize) next.loadSize = other.loadSize;
+  if (next.lengthFt == null && other.lengthFt != null) next.lengthFt = other.lengthFt;
+  if (!next.lengthLabel && other.lengthLabel) next.lengthLabel = other.lengthLabel;
+  if (!next.commodity && other.commodity) next.commodity = other.commodity;
   if (!next.sourceId && other.sourceId) next.sourceId = other.sourceId;
   return next;
 }

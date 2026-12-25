@@ -54,6 +54,11 @@ export function geocode(city: string, state: string): { lat: number; lon: number
   return centroid ? { lat: centroid[0], lon: centroid[1] } : null;
 }
 
+export function stateCentroid(state: string): { lat: number; lon: number } | null {
+  const hit = STATE_CENTROIDS[state.trim().toUpperCase()];
+  return hit ? { lat: hit[0], lon: hit[1] } : null;
+}
+
 export function parseOrigin(origin: string): { city: string; state: string } | null {
   const m = origin.trim().match(/^(.+),\s*([A-Za-z]{2})$/);
   if (!m) return null;

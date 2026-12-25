@@ -14,6 +14,9 @@ export type LoadRecord = {
   equipmentGroup: string;
   loadSize: string;
   weightLbs: number | null;
+  lengthFt?: number | null;
+  lengthLabel?: string;
+  commodity?: string;
   pickupDate: string;
   loadedMiles: number | null;
   loadedMilesBasis: string;
@@ -32,6 +35,11 @@ export type LoadRecord = {
   meetsTargetRpm: boolean;
   withinMaxDeadhead: boolean;
   equipmentMatch: number;
+  destMatch?: {
+    kind: "match" | "near" | "corridor";
+    milesFromTarget: number | null;
+    label: string;
+  };
 };
 
 export type SourceStatus = {
@@ -53,6 +61,8 @@ export type ScoutResult = {
   equipment: string;
   targetRpm: number;
   maxDeadhead: number;
+  pickupDate?: string;
+  cargoSchema?: number;
   truck: { lat: number; lon: number } | null;
   sources: SourceStatus[];
   loads: LoadRecord[];
@@ -157,7 +167,7 @@ export type Concern = {
 };
 
 export type LiveDriver = DriverRecord & {
-  telemetryKind: "simulated";
+  telemetryKind: "simulated" | "live";
   telemetryLabel: string;
   corridor: Corridor;
   position: LatLon & { heading: number; speedMph: number; progress: number };

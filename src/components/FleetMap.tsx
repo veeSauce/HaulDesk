@@ -46,7 +46,7 @@ export function FleetMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <Fit drivers={drivers} />
-        {drivers.map((driver) => (
+        {drivers.filter((driver) => driver.telemetryKind !== "live" || driver.assignment).map((driver) => (
           <Polyline
             key={`${driver.id}-route`}
             positions={driver.corridor.waypoints.map((p) => [p.lat, p.lon] as [number, number])}
@@ -64,7 +64,7 @@ export function FleetMap({
               <strong>{driver.name}</strong>
               <div>{driver.truckNumber} · {driver.corridor.highways}</div>
               <div>{driver.position.speedMph} mph · {driver.etaStatus}</div>
-              <div>Simulated ELD — not a live GPS device</div>
+              <div>{driver.telemetryKind === "live" ? driver.telemetryLabel : "ELD: Simulated — not a live GPS device"}</div>
             </Popup>
           </Marker>
         ))}

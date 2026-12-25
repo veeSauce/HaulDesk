@@ -1,3 +1,4 @@
+import { cleanCargoNote, lengthFromFeet } from "@/lib/cargo";
 import { money, num, titleCase } from "@/lib/score";
 
 export type DatRawLoad = {
@@ -13,6 +14,9 @@ export type DatRawLoad = {
   equipment: string;
   loadSize: string;
   weightLbs: number | null;
+  lengthFt: number | null;
+  lengthLabel: string;
+  commodity: string;
   pickupDate: string;
   loadedMiles: number | null;
   loadedMilesBasis: string;
@@ -225,6 +229,12 @@ export function normalizeDatMatch(raw: unknown): DatRawLoad | null {
       row.postedWhen ??
       "",
   ).slice(0, 10);
+  const sizeRaw = asset.fullPartial ?? asset.loadSize ?? row.fullPartial ?? asset.mode ?? row.mode ?? "";
+  const length = lengthFromFeet(
+    asset.lengthFeet ?? asset.lengthFt ?? asset.length ?? row.lengthFeet ?? row.length,
+  );
+  const commodityValue = asset.commodity ?? row.commodity;
+  const commodityRecord = commodityValue && typeof commodityValue === "object" ? asRecord(commodityValue) : {};
 
   return {
     id: `dat-${id}`,
@@ -237,8 +247,20 @@ export function normalizeDatMatch(raw: unknown): DatRawLoad | null {
     destCity: dest.city,
     destState: dest.state,
     equipment: equipmentLabel(equipmentCodeValue || "Van"),
-    loadSize: String(asset.fullPartial ?? asset.mode ?? "Full"),
+    loadSize: String(sizeRaw ?? "").trim(),
     weightLbs: num(asset.weightPounds) ?? num(asset.weight) ?? num(row.weight),
+    lengthFt: length.lengthFt,
+    lengthLabel: length.lengthLabel,
+    commodity: cleanCargoNote(
+      typeof commodityValue === "string" ? commodityValue : "",
+      commodityRecord.details,
+      commodityRecord.name,
+      commodityRecord.commodity,
+      asset.comments,
+      asset.notes,
+      row.comments,
+      row.notes,
+    ),
     pickupDate: pickup,
     loadedMiles: miles,
     loadedMilesBasis: miles ? "posted by DAT One" : "",
@@ -260,12 +282,16 @@ async function authorizedFreight(path: string, token: string, init: RequestInit 
   });
 }
 
-async function searchBodies(city: string, state: string, equipment: string) {
+async function searchBodies(city: string, state: string, equipment: string, pickupDate?: string) {
   const code = equipmentCode(equipment);
+  const availability = pickupDate
+    ? { earliestWhen: `${pickupDate}T00:00:00.000Z` }
+    : undefined;
   const flat = {
     origin: { city, stateProvince: state, country: "US" },
     equipmentType: code,
     maxAgeMinutes: 1440,
+    ...(pickupDate ? { availability, pickupDate } : {}),
   };
   const criteria = {
     criteria: {
@@ -276,16 +302,17 @@ async function searchBodies(city: string, state: string, equipment: string) {
       },
       maxAgeMinutes: 1440,
       maxOriginDeadheadMiles: 150,
+      ...(availability ? { availability } : {}),
     },
   };
   return [criteria, flat];
 }
 
-export async function fetchDatLoads(city: string, state: string, equipment: string): Promise<DatRawLoad[]> {
+export async function fetchDatLoads(city: string, state: string, equipment: string, pickupDate?: string): Promise<DatRawLoad[]> {
   const token = await getDatAccessToken();
   let payload: unknown = null;
   let lastStatus = 0;
-  for (const body of await searchBodies(city, state, equipment)) {
+  for (const body of await searchBodies(city, state, equipment, pickupDate)) {
     const response = await authorizedFreight("/search/v3/asset-queries", token, {
       method: "POST",
       body: JSON.stringify(body),

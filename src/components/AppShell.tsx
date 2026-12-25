@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   browserSpeechAvailable,
   recordClip,
@@ -9,8 +9,10 @@ import {
   transcribeWithBackend,
   type SpeechHandle,
 } from "@/lib/voice";
+import { cargoDetailLines, formatLoadSize } from "@/lib/cargo";
+import { applyDestinationPreference } from "@/lib/destination";
+import { filterLoadsByPickupDate, formatPickupDate } from "@/lib/pickup";
 import type {
-  AgentEvent,
   CarrierRecord,
   DriverMilestone,
   LiveDriver,
@@ -57,6 +59,13 @@ function Badge({ kind }: { kind: string }) {
   return <span className={`badge ${cls}`}>{kind}</span>;
 }
 
+function datHeaderState(connector: DatConnector | null, scoutBadge?: string) {
+  const badge = (connector?.badge || scoutBadge || "NOT CONNECTED").toUpperCase();
+  if (badge === "LIVE" || connector?.connected) return { label: "DAT One: Connected", tone: "connected" };
+  if (badge === "AUTH FAILED") return { label: "DAT One: Auth Failed", tone: "auth-failed" };
+  return { label: "DAT One: Not Connected", tone: "not-connected" };
+}
+
 type DatConnector = {
   configured: boolean;
   connected: boolean;
@@ -67,10 +76,46 @@ type DatConnector = {
   checkedAt: string;
 };
 
+type EldConnector = {
+  provider: "motive" | "samsara" | "geotab" | "omnitracs";
+  providerLabel: string;
+  fleetId: string;
+  configured: boolean;
+  verified: boolean;
+  live: boolean;
+  badge: string;
+  note: string;
+  vehicleCount: number;
+  fields: Array<{ name: string; label: string; required: boolean; secret: boolean; set: boolean }>;
+};
+
+const ELD_PROVIDER_FIELDS: Record<EldConnector["provider"], EldConnector["fields"]> = {
+  motive: [
+    { name: "MOTIVE_API_KEY", label: "API Key / Token", required: true, secret: true, set: false },
+    { name: "MOTIVE_COMPANY_ID", label: "Fleet / Org ID", required: false, secret: false, set: false },
+  ],
+  samsara: [
+    { name: "SAMSARA_API_TOKEN", label: "API Key / Token", required: true, secret: true, set: false },
+    { name: "SAMSARA_ORG_ID", label: "Fleet / Org ID", required: false, secret: false, set: false },
+  ],
+  geotab: [
+    { name: "GEOTAB_USERNAME", label: "Username", required: true, secret: true, set: false },
+    { name: "GEOTAB_PASSWORD", label: "Password", required: true, secret: true, set: false },
+    { name: "GEOTAB_DATABASE", label: "Database / Fleet ID", required: false, secret: false, set: false },
+    { name: "GEOTAB_SERVER", label: "Server", required: false, secret: false, set: false },
+  ],
+  omnitracs: [
+    { name: "OMNITRACS_API_TOKEN", label: "API Key / Token", required: true, secret: true, set: false },
+    { name: "OMNITRACS_COMPANY_ID", label: "Fleet / Org ID", required: false, secret: false, set: false },
+  ],
+};
+
 export function AppShell() {
   const [tab, setTab] = useState<Tab>("dispatcher");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [origin, setOrigin] = useState("Chicago, IL");
+  const [preferredDest, setPreferredDest] = useState("");
+  const [pickupDate, setPickupDate] = useState("");
   const [equipment, setEquipment] = useState("van");
   const [targetRpm, setTargetRpm] = useState("2.25");
   const [maxDeadhead, setMaxDeadhead] = useState("100");
@@ -90,10 +135,13 @@ export function AppShell() {
   const [selectedDriver, setSelectedDriver] = useState<string>("drv-maya");
   const [assignLoadId, setAssignLoadId] = useState<string | null>(null);
   const [assignDriver, setAssignDriver] = useState("drv-nina");
-  const [events, setEvents] = useState<AgentEvent[]>([]);
   const [query, setQuery] = useState("");
-  const [answer, setAnswer] = useState("");
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [chat, setChat] = useState<Array<{ id: number; role: "user" | "agent"; text: string }>>([]);
   const [agentBusy, setAgentBusy] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const agentInputRef = useRef<HTMLInputElement | null>(null);
+  const chatIdRef = useRef(0);
   const [billing, setBilling] = useState<BillingState | null>(null);
   const [billingOpen, setBillingOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
@@ -101,15 +149,39 @@ export function AppShell() {
   const [datConnector, setDatConnector] = useState<DatConnector | null>(null);
   const [datTesting, setDatTesting] = useState(false);
   const [datTestNote, setDatTestNote] = useState("");
+  const [eldOpen, setEldOpen] = useState(false);
+  const [eldConnector, setEldConnector] = useState<EldConnector | null>(null);
+  const [eldProvider, setEldProvider] = useState<EldConnector["provider"]>("motive");
+  const [eldFleetId, setEldFleetId] = useState("");
+  const [eldTesting, setEldTesting] = useState(false);
+  const [eldTestNote, setEldTestNote] = useState("");
+  const [fleetLabel, setFleetLabel] = useState("ELD: Simulated. Markers follow interstate coordinates and are not a connected truck GPS account.");
   const [listening, setListening] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
   const speechRef = useState<{ current: SpeechHandle | null }>({ current: null })[0];
   const handsFreeRef = useState<{ current: boolean }>({ current: false })[0];
+  const eldOpenRef = useRef(false);
+  eldOpenRef.current = eldOpen;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  const loadDatConnector = useCallback(async () => {
+    const res = await fetch("/api/connectors/status");
+    const data = await res.json();
+    if (res.ok) {
+      setDatConnector(data.dat ?? null);
+      if (data.eld) {
+        setEldConnector(data.eld);
+        if (!eldOpenRef.current) {
+          setEldProvider(data.eld.provider ?? "motive");
+          setEldFleetId(data.eld.fleetId ?? "");
+        }
+      }
+    }
+  }, []);
 
   const loadScout = useCallback(async (refresh: boolean) => {
     setScouting(true);
@@ -120,41 +192,35 @@ export function AppShell() {
         equipment,
         targetRpm,
         maxDeadhead,
+        pickupDate,
         refresh: refresh ? "1" : "0",
       });
       const res = await fetch(`/api/scout?${params}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scout failed");
       setScout(data);
+      await loadDatConnector();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Scout failed");
     } finally {
       setScouting(false);
     }
-  }, [origin, equipment, targetRpm, maxDeadhead]);
+  }, [origin, equipment, targetRpm, maxDeadhead, pickupDate, loadDatConnector]);
 
   const loadFleet = useCallback(async () => {
     const res = await fetch("/api/fleet");
     const data = await res.json();
-    if (res.ok) setFleet(data.drivers ?? []);
-  }, []);
-
-  const loadEvents = useCallback(async () => {
-    const res = await fetch("/api/agent");
-    const data = await res.json();
-    if (res.ok) setEvents(data.events ?? []);
+    if (res.ok) {
+      setFleet(data.drivers ?? []);
+      if (data.telemetryLabel) setFleetLabel(data.telemetryLabel);
+      if (data.eld) setEldConnector(data.eld);
+    }
   }, []);
 
   const loadBilling = useCallback(async () => {
     const res = await fetch("/api/billing");
     const data = await res.json();
     if (res.ok) setBilling(data);
-  }, []);
-
-  const loadDatConnector = useCallback(async () => {
-    const res = await fetch("/api/connectors/status");
-    const data = await res.json();
-    if (res.ok) setDatConnector(data.dat ?? null);
   }, []);
 
   const testDatConnection = useCallback(async () => {
@@ -173,26 +239,79 @@ export function AppShell() {
     }
   }, []);
 
+  const saveEldSettings = useCallback(async () => {
+    setEldTestNote("");
+    const res = await fetch("/api/connectors/eld", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: eldProvider, fleetId: eldFleetId }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not save ELD settings");
+    setEldConnector(data.eld ?? null);
+    setEldTestNote(data.eld?.note || "ELD settings saved.");
+    return data.eld as EldConnector | null;
+  }, [eldProvider, eldFleetId]);
+
+  const testEldConnection = useCallback(async () => {
+    setEldTesting(true);
+    setEldTestNote("");
+    try {
+      await saveEldSettings();
+      const res = await fetch("/api/connectors/eld/test", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "ELD connection test failed");
+      setEldConnector(data.eld ?? null);
+      setEldTestNote(data.eld?.note || "ELD connection test finished.");
+      await loadFleet();
+    } catch (err) {
+      setEldTestNote(err instanceof Error ? err.message : "ELD connection test failed");
+    } finally {
+      setEldTesting(false);
+    }
+  }, [saveEldSettings, loadFleet]);
+
   useEffect(() => {
-    loadScout(true);
     loadFleet();
-    loadEvents();
     loadBilling();
     loadDatConnector();
-    // Initial live scout only; later refreshes use the Scout Live Loads button.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
+    loadScout(true);
+    // Re-query boards when the pickup date changes; other scout fields refresh from the button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pickupDate]);
+
+  useEffect(() => {
     const id = setInterval(() => {
       loadFleet();
-      loadEvents();
     }, 8000);
     return () => clearInterval(id);
-  }, [loadFleet, loadEvents]);
+  }, [loadFleet]);
+
+  useEffect(() => {
+    if (!agentOpen) return;
+    agentInputRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAgentOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [agentOpen]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ block: "end" });
+  }, [chat, agentBusy, agentOpen]);
+
+  const destinationView = useMemo(
+    () => applyDestinationPreference(filterLoadsByPickupDate(scout?.loads ?? [], pickupDate), scout?.truck ?? null, preferredDest),
+    [scout, preferredDest, pickupDate],
+  );
 
   const loads = useMemo(() => {
-    const rows = scout?.loads ?? [];
+    const rows = destinationView.loads;
     return rows.filter((load) => {
       if (filterOrigin && !`${load.originCity} ${load.originState}`.toLowerCase().includes(filterOrigin.toLowerCase())) return false;
       if (filterEquip !== "all" && load.equipmentGroup !== filterEquip && !(filterEquip === "van" && load.equipmentGroup === "van_or_reefer")) return false;
@@ -208,11 +327,15 @@ export function AppShell() {
       }
       return true;
     });
-  }, [scout, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search]);
+  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search]);
 
-  const topPicks = scout?.topPicks?.length
-    ? scout.topPicks.slice(0, 5)
-    : (scout?.loads ?? []).filter((l) => l.postedRate).slice(0, 5);
+  const topPicks = (preferredDest.trim() && !destinationView.error) || pickupDate
+    ? loads.filter((l) => l.postedRate).slice(0, 5)
+    : scout?.topPicks?.length
+      ? filterLoadsByPickupDate(scout.topPicks, pickupDate).slice(0, 5)
+      : (scout?.loads ?? []).filter((l) => l.postedRate).slice(0, 5);
+  const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
+  const datPill = datHeaderState(datConnector, datScoutBadge);
   const driver = fleet.find((d) => d.id === selectedDriver) ?? fleet[0];
   const concerns = fleet.flatMap((d) => d.concerns.filter((c) => c.severity !== "info"));
   const atRisk = fleet.filter((d) => d.etaStatus === "At Risk" || d.etaStatus === "Delayed").length;
@@ -226,7 +349,6 @@ export function AppShell() {
       return;
     }
     setCarrier(data);
-    loadEvents();
   }
 
   async function assignSelected() {
@@ -245,7 +367,6 @@ export function AppShell() {
     setAssignLoadId(null);
     setSelectedDriver(assignDriver);
     await loadFleet();
-    await loadEvents();
   }
 
   async function setMilestone(milestone: DriverMilestone) {
@@ -257,14 +378,17 @@ export function AppShell() {
     });
     if (res.ok) {
       await loadFleet();
-      await loadEvents();
     }
   }
 
   async function submitAgentQuery(text: string) {
     const spoken = text.trim();
     if (!spoken) return;
-    setQuery(spoken);
+    setAgentOpen(true);
+    setQuery("");
+    chatIdRef.current += 1;
+    const userId = chatIdRef.current;
+    setChat((current) => [...current, { id: userId, role: "user", text: spoken }]);
     setAgentBusy(true);
     try {
       const res = await fetch("/api/agent", {
@@ -273,8 +397,13 @@ export function AppShell() {
         body: JSON.stringify({ query: spoken }),
       });
       const data = await res.json();
-      setAnswer(data.answer || data.error || "No answer");
-      setEvents(data.events ?? events);
+      chatIdRef.current += 1;
+      const replyId = chatIdRef.current;
+      setChat((current) => [...current, { id: replyId, role: "agent", text: data.answer || data.error || "No answer" }]);
+    } catch (err) {
+      chatIdRef.current += 1;
+      const replyId = chatIdRef.current;
+      setChat((current) => [...current, { id: replyId, role: "agent", text: err instanceof Error ? err.message : "Agent failed" }]);
     } finally {
       setAgentBusy(false);
     }
@@ -299,7 +428,6 @@ export function AppShell() {
         setHandsFree(false);
         setListening(false);
       }
-      loadEvents();
     }
   }
 
@@ -395,8 +523,24 @@ export function AppShell() {
           <span>Trucking operations, live public freight, and AI dispatch</span>
         </div>
         <div className="top-actions">
-          <span className="badge simulated">ELD simulated</span>
+          <button
+            type="button"
+            className={`dat-pill eld-pill ${eldConnector?.live ? "connected" : "not-connected"}`}
+            onClick={() => setEldOpen(true)}
+            title="Open ELD connector setup"
+          >
+            {eldConnector?.badge || "ELD: Simulated"}
+          </button>
           <span className="badge live">NWS live</span>
+          <button
+            type="button"
+            className={`dat-pill ${datPill.tone}`}
+            onClick={() => setDatOpen(true)}
+            title="Open DAT One connection setup"
+          >
+            {datPill.label}
+          </button>
+          <span className="header-updated">Last updated {fmtTime(scout?.fetchedAt)}</span>
           <button className="ghost plan-badge" onClick={() => setBillingOpen(true)}>
             {billing?.voiceEnabled ? "Base + Voice AI" : "Base Operations"}
           </button>
@@ -429,32 +573,83 @@ export function AppShell() {
                   <div className="grow">
                     <h2 style={{ margin: 0 }}>Live load scouting</h2>
                     <p className="muted small" style={{ margin: "4px 0 0" }}>
-                      Public boards plus DAT One when connected. Last refresh {fmtTime(scout?.fetchedAt)}. Cached results stay labeled.
+                      Public boards plus DAT One when connected. Cached results stay labeled.
                     </p>
                   </div>
                   <button className="primary" onClick={() => loadScout(true)} disabled={scouting}>
                     {scouting ? "Scouting…" : "Scout Live Loads"}
                   </button>
                 </div>
-                <div className="filters">
-                  <input value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder="Origin, ST" />
-                  <select value={equipment} onChange={(e) => setEquipment(e.target.value)}>
-                    <option value="van">Dry van</option>
-                    <option value="reefer">Reefer</option>
-                    <option value="flatbed">Flatbed</option>
-                    <option value="any">Any equipment</option>
-                  </select>
-                  <input value={targetRpm} onChange={(e) => setTargetRpm(e.target.value)} placeholder="Target RPM" />
-                  <input value={maxDeadhead} onChange={(e) => setMaxDeadhead(e.target.value)} placeholder="Max deadhead" />
-                  <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search loads" />
-                  <select value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
-                    <option value="all">All sources</option>
-                    <option>Trulos</option>
-                    <option>TQL Carrier Dashboard</option>
-                    <option>123Loadboard</option>
-                    <option>DAT One</option>
-                  </select>
+                <div className="filters scout-filters">
+                  <label className="field">
+                    <span>Origin city</span>
+                    <input value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder="Chicago, IL" />
+                  </label>
+                  <label className="field">
+                    <span>Preferred destination</span>
+                    <span className="clearable">
+                      <input
+                        value={preferredDest}
+                        onChange={(e) => setPreferredDest(e.target.value)}
+                        placeholder="Any destination (e.g. San Francisco, CA)"
+                      />
+                      {preferredDest ? (
+                        <button type="button" className="ghost clear-btn" onClick={() => setPreferredDest("")}>Clear</button>
+                      ) : null}
+                    </span>
+                  </label>
+                  <label className="field">
+                    <span>Equipment</span>
+                    <select value={equipment} onChange={(e) => setEquipment(e.target.value)}>
+                      <option value="van">Dry van</option>
+                      <option value="reefer">Reefer</option>
+                      <option value="flatbed">Flatbed</option>
+                      <option value="any">Any equipment</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Min $/mi</span>
+                    <input value={targetRpm} onChange={(e) => setTargetRpm(e.target.value)} placeholder="2.25" />
+                  </label>
+                  <label className="field">
+                    <span>Max deadhead (mi)</span>
+                    <input value={maxDeadhead} onChange={(e) => setMaxDeadhead(e.target.value)} placeholder="100" />
+                  </label>
+                  <label className="field">
+                    <span>Pickup date</span>
+                    <span className="clearable">
+                      <input type="date" value={pickupDate} onChange={(e) => setPickupDate(e.target.value)} />
+                      {pickupDate ? (
+                        <button type="button" className="ghost clear-btn" onClick={() => setPickupDate("")}>Clear</button>
+                      ) : null}
+                    </span>
+                  </label>
+                  <label className="field">
+                    <span>Search</span>
+                    <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search loads" />
+                  </label>
+                  <label className="field">
+                    <span>Source</span>
+                    <select value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
+                      <option value="all">All sources</option>
+                      <option>Trulos</option>
+                      <option>TQL Carrier Dashboard</option>
+                      <option>123Loadboard</option>
+                      <option>DAT One</option>
+                    </select>
+                  </label>
                 </div>
+                {destinationView.error ? <p className="small error">{destinationView.error}</p> : null}
+                {preferredDest.trim() && !destinationView.error ? (
+                  <p className="small muted" style={{ margin: 0 }}>
+                    Showing loads to {destinationView.target?.label} or along that corridor.
+                  </p>
+                ) : null}
+                {pickupDate ? (
+                  <p className="small muted" style={{ margin: 0 }}>
+                    Showing loads with pickup on or after {pickupDate}.
+                  </p>
+                ) : null}
                 <div className="kpis">
                   <div className="kpi"><b>{scout?.summary.total ?? "—"}</b><span>Loads in view cache</span></div>
                   <div className="kpi"><b>{scout?.summary.liveLoads ?? "—"}</b><span>Live public loads</span></div>
@@ -465,60 +660,35 @@ export function AppShell() {
                   {scout?.summary.duplicatesMerged ?? 0} cross-platform duplicates merged
                 </p>
                 <div className="sources">
-                  {(scout?.sources ?? []).map((source) => (
+                  {(scout?.sources ?? []).filter((source) => source.id !== "dat").map((source) => (
                     <div className="source" key={source.id}>
                       <div className="row">
                         <strong>{source.board}</strong>
-                        <Badge kind={source.id === "dat" ? (source.badge || datConnector?.badge || source.kind) : source.kind} />
+                        <Badge kind={source.kind} />
                       </div>
                       <p className="small muted">{source.loads} loads · {source.withRate} with rate</p>
                       <p className="small muted">{source.note}</p>
-                      {source.id === "dat" ? (
-                        <div className="row" style={{ marginTop: 8 }}>
-                          <button className="primary" onClick={() => setDatOpen(true)}>
-                            {datConnector?.configured ? "DAT One settings" : "Connect DAT One"}
-                          </button>
-                          <button className="ghost" onClick={testDatConnection} disabled={datTesting}>
-                            {datTesting ? "Testing…" : "Test Connection"}
-                          </button>
-                        </div>
-                      ) : null}
                     </div>
                   ))}
-                  {!(scout?.sources ?? []).some((source) => source.id === "dat") ? (
-                    <div className="source">
-                      <div className="row">
-                        <strong>DAT One</strong>
-                        <Badge kind={datConnector?.badge || "NOT CONNECTED"} />
-                      </div>
-                      <p className="small muted">{datConnector?.note || "DAT One is not connected."}</p>
-                      <div className="row" style={{ marginTop: 8 }}>
-                        <button className="primary" onClick={() => setDatOpen(true)}>Connect DAT One</button>
-                        <button className="ghost" onClick={testDatConnection} disabled={datTesting}>
-                          {datTesting ? "Testing…" : "Test Connection"}
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
                 </div>
               </section>
 
               <section className="panel stack">
                 <h3 style={{ margin: 0 }}>AI-scored top picks</h3>
                 <div className="picks">
-                  {topPicks.map((load) => (
+                  {topPicks.map((load, index) => (
                     <div className="pick" key={load.id}>
-                      <strong>{load.originCity}, {load.originState} → {load.destCity}, {load.destState}</strong>
-                      <div className="pick-pay">
-                        <b>{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
-                        <span>{mileageBreakdown(load)}</span>
+                      <span className="pick-rank">#{index + 1}</span>
+                      <div className="pick-main">
+                        <strong>{load.originCity}, {load.originState} → {load.destCity}, {load.destState}</strong>
+                        <span className="small muted">Pickup {formatPickupDate(load.pickupDate)}</span>
+                        {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
                       </div>
-                      <div className="small muted">{load.broker} · score {load.qualityScore}</div>
-                      <div className="small muted">{load.source}{load.alsoOn?.length ? ` · also on ${load.alsoOn.join(", ")}` : ""}</div>
-                      <div className="row" style={{ marginTop: 8 }}>
-                        <Badge kind={load.sourceKind} />
-                        <button className="ghost" onClick={() => setAssignLoadId(load.id)}>Assign</button>
-                      </div>
+                      <b className="pick-price">{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
+                      <span className="pick-miles">{mileageBreakdown(load)}</span>
+                      <span className="small muted pick-broker">{load.broker}</span>
+                      <span className="pick-score">Score {load.qualityScore}</span>
+                      <button className="ghost" onClick={() => setAssignLoadId(load.id)}>Assign</button>
                     </div>
                   ))}
                   {!topPicks.length ? <p className="muted">Scout live loads to score top picks.</p> : null}
@@ -569,7 +739,7 @@ export function AppShell() {
                   <table>
                     <thead>
                       <tr>
-                        <th>Score</th><th>Lane</th><th>Equip</th><th>Rate</th><th>All-in RPM</th>
+                        <th>Score</th><th>Lane</th><th>Pickup</th><th>Equip</th><th>Cargo</th><th>Rate</th><th>All-in RPM</th>
                         <th>DH</th><th>Miles</th><th>Broker</th><th>Source</th><th></th>
                       </tr>
                     </thead>
@@ -577,8 +747,18 @@ export function AppShell() {
                       {loads.slice(0, 80).map((load) => (
                         <tr key={load.id}>
                           <td>{load.qualityScore}</td>
-                          <td>{load.originCity}, {load.originState} → {load.destCity}, {load.destState}</td>
+                          <td>
+                            {load.originCity}, {load.originState} → {load.destCity}, {load.destState}
+                            {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
+                          </td>
+                          <td>{formatPickupDate(load.pickupDate)}</td>
                           <td>{load.equipment}</td>
+                          <td className="cargo-cell">
+                            <strong>{formatLoadSize(load.loadSize)}</strong>
+                            {cargoDetailLines(load).map((line) => (
+                              <span className="cargo-detail" key={line} title={line}>{line}</span>
+                            ))}
+                          </td>
                           <td>{load.postedRate ? `$${load.postedRate}` : load.rateNote}</td>
                           <td>{load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}` : "—"}</td>
                           <td>{load.deadheadMiles ?? "—"}</td>
@@ -602,8 +782,9 @@ export function AppShell() {
           {tab === "safety" && (
             <>
               <section className="panel stack">
-                <div className="banner">
-                  Live Simulated ELD Telemetry — ready for Motive/Samsara feed. Markers follow real U.S. interstate coordinates and are not a connected truck GPS account.
+                <div className="row">
+                  <div className="banner grow">{fleetLabel}</div>
+                  <button type="button" className="primary" onClick={() => setEldOpen(true)}>Connect ELD</button>
                 </div>
                 <FleetMap drivers={fleet} selectedId={selectedDriver} onSelect={setSelectedDriver} />
               </section>
@@ -679,7 +860,7 @@ export function AppShell() {
                       <p>Broker: {driver.assignment.load.broker}</p>
                       <p>Pickup: {driver.assignment.load.originCity}, {driver.assignment.load.originState} facility</p>
                       <p>Drop-off: {driver.assignment.load.destCity}, {driver.assignment.load.destState} facility</p>
-                      <p className="small muted">ETA {fmtTime(driver.etaIso)} · {driver.corridor.highways} · simulated position {driver.position.lat.toFixed(3)}, {driver.position.lon.toFixed(3)}</p>
+                      <p className="small muted">ETA {fmtTime(driver.etaIso)} · {driver.corridor.highways} · {driver.telemetryKind === "live" ? "live" : "simulated"} position {driver.position.lat.toFixed(3)}, {driver.position.lon.toFixed(3)}</p>
                     </div>
                   ) : (
                     <p className="muted">This driver has no active load. Assign one from the Dispatcher tab.</p>
@@ -725,39 +906,125 @@ export function AppShell() {
             </section>
           )}
         </main>
-
-        <aside className="panel agent">
-          <header>
-            <strong>AI Operations Agent</strong>
-            <p className="small muted" style={{ margin: "4px 0 0" }}>
-              Scouts loads, flags FMCSA issues, watches ETA risk, and reads live NWS corridor alerts.
-            </p>
-          </header>
-          {answer ? <div className="answer small">{answer}</div> : null}
-          <div className="log">
-            {events.map((event) => (
-              <div className="event" key={event.id}>
-                <time>{fmtTime(event.createdAt)} · {event.kind}</time>
-                <div className="small">{event.message}</div>
-              </div>
-            ))}
-            {!events.length ? <p className="muted small">Agent log will fill as scouting and safety checks run.</p> : null}
-          </div>
-          <form onSubmit={askAgent}>
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder='Ask: best dry van out of Chicago over $2.50/mi' />
-            <button
-              type="button"
-              className={`ghost mic ${listening ? "hot" : ""} ${billing?.voiceEnabled ? "" : "locked"}`}
-              onClick={startPushToTalk}
-              title={billing?.voiceEnabled ? "Push to talk" : "Voice AI Add-On required"}
-            >
-              {listening ? "Listening" : "Mic"}
-            </button>
-            <button className="primary" disabled={agentBusy}>{agentBusy ? "…" : "Ask"}</button>
-          </form>
-          {voiceNote ? <p className="small muted" style={{ padding: "0 12px 10px" }}>{voiceNote}</p> : null}
-        </aside>
       </div>
+
+      <button
+        type="button"
+        className={`agent-tab ${agentOpen ? "open" : ""}`}
+        aria-expanded={agentOpen}
+        aria-controls="ai-agent-drawer"
+        onClick={() => setAgentOpen((open) => !open)}
+      >
+        AI Agent
+      </button>
+      <aside
+        id="ai-agent-drawer"
+        className={`agent-drawer ${agentOpen ? "open" : ""}`}
+        aria-hidden={!agentOpen}
+        inert={!agentOpen ? true : undefined}
+      >
+        <header>
+          <div>
+            <strong>AI Agent</strong>
+            <p className="small muted" style={{ margin: "4px 0 0" }}>Chat or talk with the operations bot.</p>
+          </div>
+          <button type="button" className="ghost" onClick={() => setAgentOpen(false)}>Close</button>
+        </header>
+        <div className="chat">
+          {chat.map((message) => (
+            <div className={`chat-bubble ${message.role}`} key={message.id}>
+              <span className="small muted">{message.role === "user" ? "You" : "AI Agent"}</span>
+              <div className="small">{message.text}</div>
+            </div>
+          ))}
+          {!chat.length ? <p className="muted small">Ask a question or use the mic to talk with the bot.</p> : null}
+          {agentBusy ? <p className="muted small">AI Agent is answering…</p> : null}
+          <div ref={chatEndRef} />
+        </div>
+        <form onSubmit={askAgent}>
+          <input
+            ref={agentInputRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Ask the AI Agent"
+            disabled={!agentOpen}
+          />
+          <button
+            type="button"
+            className={`ghost mic ${listening ? "hot" : ""} ${billing?.voiceEnabled ? "" : "locked"}`}
+            onClick={startPushToTalk}
+            title={billing?.voiceEnabled ? "Push to talk" : "Voice AI Add-On required"}
+          >
+            {listening ? "Listening" : "Mic"}
+          </button>
+          <button className="primary" disabled={agentBusy || !agentOpen}>{agentBusy ? "…" : "Ask"}</button>
+        </form>
+        {voiceNote ? <p className="small muted" style={{ padding: "0 12px 10px" }}>{voiceNote}</p> : null}
+      </aside>
+
+      {eldOpen ? (
+        <div className="modal-backdrop" onClick={() => setEldOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row">
+              <h2 style={{ margin: 0 }}>ELD Connector</h2>
+              <button className="ghost" onClick={() => setEldOpen(false)}>Close</button>
+            </div>
+            <p className="small muted">
+              ELD secrets stay on the server. Add them in App Secrets; this screen never asks for a key, token, or password.
+            </p>
+            <div className="row" style={{ margin: "10px 0" }}>
+              <Badge kind={eldConnector?.live ? "LIVE" : "SIMULATED"} />
+              <span className="small muted">
+                {eldConnector?.provider === eldProvider
+                  ? eldConnector.note
+                  : `Save ${eldProvider === "motive" ? "Motive" : eldProvider === "samsara" ? "Samsara" : eldProvider === "geotab" ? "Geotab" : "Omnitracs"} and run Test Connection. Simulated telemetry stays on until credentials are verified.`}
+              </span>
+            </div>
+            <label className="field">
+              <span>ELD provider</span>
+              <select value={eldProvider} onChange={(e) => setEldProvider(e.target.value as EldConnector["provider"])}>
+                <option value="motive">Motive</option>
+                <option value="samsara">Samsara</option>
+                <option value="geotab">Geotab</option>
+                <option value="omnitracs">Omnitracs</option>
+              </select>
+            </label>
+            <div className="stack" style={{ marginTop: 10 }}>
+              {(eldConnector?.provider === eldProvider ? eldConnector.fields : ELD_PROVIDER_FIELDS[eldProvider]).map((field) => (
+                <label className="field" key={field.name}>
+                  <span>{field.label}{field.required ? "" : " (optional)"}</span>
+                  {field.secret ? (
+                    <input value={field.set ? "Set in App Secrets" : "Missing — add in App Secrets"} readOnly />
+                  ) : field.name.includes("SERVER") ? (
+                    <input value={field.set ? "Set in App Secrets" : "Default my.geotab.com"} readOnly />
+                  ) : (
+                    <input
+                      value={eldFleetId}
+                      onChange={(e) => setEldFleetId(e.target.value)}
+                      placeholder={field.name}
+                    />
+                  )}
+                  <span className="small muted">App Secret <span className="mono">{field.name}</span></span>
+                </label>
+              ))}
+            </div>
+            <ul className="small">
+              <li>Motive: <span className="mono">MOTIVE_API_KEY</span>, optional fleet id.</li>
+              <li>Samsara: <span className="mono">SAMSARA_API_TOKEN</span>, optional org id.</li>
+              <li>Geotab: <span className="mono">GEOTAB_USERNAME</span> and <span className="mono">GEOTAB_PASSWORD</span>, optional database and server.</li>
+              <li>Omnitracs: <span className="mono">OMNITRACS_API_TOKEN</span>, optional organization id.</li>
+            </ul>
+            <div className="row">
+              <button className="ghost" onClick={() => saveEldSettings().catch((err) => setEldTestNote(err instanceof Error ? err.message : "Could not save ELD settings"))}>Save provider</button>
+              <button className="primary" onClick={testEldConnection} disabled={eldTesting}>
+                {eldTesting ? "Testing…" : "Test Connection"}
+              </button>
+              <button className="ghost" onClick={() => setEldOpen(false)}>Done</button>
+            </div>
+            {eldTestNote ? <p className="small">{eldTestNote}</p> : null}
+          </div>
+        </div>
+      ) : null}
 
       {datOpen ? (
         <div className="modal-backdrop" onClick={() => setDatOpen(false)}>
