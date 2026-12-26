@@ -1,6 +1,7 @@
 import { cleanCargoNote, lengthFromFeet } from "@/lib/cargo";
 import { extractEmail } from "@/lib/pick-email";
 import { normalizePickupDate } from "@/lib/pickup";
+import { classifyEquipment, equipmentClass, parseEquipmentSelection, type EquipmentMode } from "@/lib/equipment";
 import { money, num, titleCase } from "@/lib/score";
 
 export type DatRawLoad = {
@@ -145,25 +146,10 @@ export async function getDatAccessToken(): Promise<string> {
   return token;
 }
 
-function equipmentCode(equipment: string): string | undefined {
-  const value = equipment.toLowerCase();
-  if (value === "van" || value === "dry van") return "V";
-  if (value === "reefer") return "R";
-  if (value === "flatbed") return "F";
-  return undefined;
-}
-
 function equipmentLabel(code: string): string {
-  const map: Record<string, string> = {
-    V: "Van",
-    VA: "Van",
-    R: "Reefer",
-    F: "Flatbed",
-    VR: "Van or Reefer",
-    SD: "Step Deck",
-    PO: "Power Only",
-  };
-  return map[code.toUpperCase()] ?? code;
+  const classified = classifyEquipment(code, code);
+  const item = equipmentClass(classified.equipmentClass);
+  return item ? `${classified.equipmentCode} · ${item.label}` : code;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -250,7 +236,7 @@ export function normalizeDatMatch(raw: unknown): DatRawLoad | null {
     originState: origin.state,
     destCity: dest.city,
     destState: dest.state,
-    equipment: equipmentLabel(equipmentCodeValue || "Van"),
+    equipment: equipmentLabel(equipmentCodeValue || "V"),
     loadSize: String(sizeRaw ?? "").trim(),
     weightLbs: num(asset.weightPounds) ?? num(asset.weight) ?? num(row.weight),
     lengthFt: length.lengthFt,
@@ -287,14 +273,16 @@ async function authorizedFreight(path: string, token: string, init: RequestInit 
   });
 }
 
-async function searchBodies(city: string, state: string, equipment: string, pickupDate?: string) {
-  const code = equipmentCode(equipment);
+async function searchBodies(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all") {
+  const codes = parseEquipmentSelection(equipment);
   const availability = pickupDate
     ? { earliestWhen: `${pickupDate}T00:00:00.000Z` }
     : undefined;
   const flat = {
     origin: { city, stateProvince: state, country: "US" },
-    equipmentType: code,
+    equipmentType: codes[0],
+    equipmentClasses: codes,
+    equipmentMode: mode,
     maxAgeMinutes: 1440,
     ...(pickupDate ? { availability, pickupDate } : {}),
   };
@@ -302,7 +290,7 @@ async function searchBodies(city: string, state: string, equipment: string, pick
     criteria: {
       lane: {
         assetType: "SHIPMENT",
-        equipment: code ? { types: [code], classes: [code] } : undefined,
+        equipment: mode === "only" ? { types: codes, classes: codes } : { classes: codes },
         origin: { place: { city, stateProv: state, country: "US" } },
       },
       maxAgeMinutes: 1440,
@@ -313,11 +301,17 @@ async function searchBodies(city: string, state: string, equipment: string, pick
   return [criteria, flat];
 }
 
-export async function fetchDatLoads(city: string, state: string, equipment: string, pickupDate?: string): Promise<DatRawLoad[]> {
+export async function fetchDatLoads(
+  city: string,
+  state: string,
+  equipment: string,
+  pickupDate?: string,
+  mode: EquipmentMode = "all",
+): Promise<DatRawLoad[]> {
   const token = await getDatAccessToken();
   let payload: unknown = null;
   let lastStatus = 0;
-  for (const body of await searchBodies(city, state, equipment, pickupDate)) {
+  for (const body of await searchBodies(city, state, equipment, pickupDate, mode)) {
     const response = await authorizedFreight("/search/v3/asset-queries", token, {
       method: "POST",
       body: JSON.stringify(body),

@@ -226,6 +226,11 @@ input, select {
 .table-wrap { overflow: auto; max-width: 100%; border: 1px solid var(--line); border-radius: 12px; }
 table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.lane-cell {
+  white-space: normal;
+  min-width: 220px;
+}
+.lane-cell .pick-actions { margin-top: 6px; justify-content: flex-start; }
 .cargo-cell {
   white-space: normal;
   min-width: 148px;
@@ -280,6 +285,11 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   font-size: 1.05rem;
   letter-spacing: -0.02em;
   color: var(--amber-2);
+  white-space: nowrap;
+}
+.pick-weight {
+  font-size: 0.8rem;
+  font-weight: 600;
   white-space: nowrap;
 }
 .pick-miles {
@@ -444,6 +454,43 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
 .badge.pending { color: var(--muted); }
 .badge.insurance { text-transform: none; letter-spacing: 0.01em; }
 .pick-actions { justify-content: flex-end; flex-wrap: wrap; }
+.assigned-accordion { gap: 0; }
+.assigned-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.assigned-chevron {
+  display: inline-block;
+  transition: transform 180ms ease;
+}
+.assigned-chevron.open { transform: rotate(180deg); }
+.assigned-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms ease;
+}
+.assigned-panel.open { grid-template-rows: 1fr; }
+.assigned-panel-inner { overflow: hidden; }
+.assigned-panel.open .assigned-panel-inner { padding-top: 12px; }
+.assigned-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  background: var(--bg-soft);
+  border-radius: 12px;
+}
 .badge.picked { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 50%, var(--line)); text-transform: none; }
 .pick-state {
   border-radius: 999px;
@@ -482,15 +529,6 @@ button:disabled {
   max-height: 360px;
   overflow: auto;
 }
-.assigned-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-  padding: 12px;
-  background: var(--bg-soft);
-  border-radius: 12px;
-}
 .pick-modal {
   width: min(760px, 100%);
   max-height: min(90vh, 920px);
@@ -508,6 +546,53 @@ button:disabled {
   font: inherit;
 }
 .mail-checklist { margin: 6px 0 10px; padding-left: 18px; }
+.equip-picker { min-width: 0; }
+.equip-trigger {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 8px 10px;
+  color: inherit;
+}
+.equip-capacity { color: var(--muted); font-size: 0.72rem; }
+.equip-modal { width: min(560px, 100%); max-height: min(90vh, 820px); overflow: auto; }
+.equip-actions {
+  position: sticky;
+  bottom: 0;
+  margin-top: 12px;
+  padding-top: 8px;
+  background: var(--bg-elev);
+}
+.equip-mode { margin-top: 12px; }
+.equip-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.equip-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  background: var(--bg-soft);
+  border-radius: 10px;
+}
+.equip-code { font-weight: 700; width: 1.2rem; }
+.equip-name { min-width: 0; }
+.equip-max { color: var(--muted); font-size: 0.78rem; white-space: nowrap; }
+.equip-info {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  display: inline-grid;
+  place-items: center;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
 .button-link {
   display: inline-flex;
   align-items: center;
@@ -552,7 +637,7 @@ button:disabled {
   .pick {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
-  .pick-miles, .pick-broker, .pick-score { grid-column: 2 / -1; }
+  .pick-miles, .pick-broker, .pick-score, .pick-weight { grid-column: 2 / -1; }
 }
 @media (max-width: 700px) {
   .kpis, .sources, .filters, .lookup, .driver-form, .profile-form { grid-template-columns: 1fr; }
@@ -565,6 +650,10 @@ button:disabled {
   .top-actions { justify-content: flex-start; width: 100%; }
   .header-updated { white-space: normal; }
   .pick { grid-template-columns: auto minmax(0, 1fr); }
-  .pick-price, .pick-miles, .pick-broker, .pick-score, .pick .ghost, .pick .pick-actions { grid-column: 2; }
+  .pick-price, .pick-weight, .pick-miles, .pick-broker, .pick-score, .pick .ghost, .pick .pick-actions { grid-column: 2; }
+  .equip-row { grid-template-columns: auto auto minmax(0, 1fr); }
+  .equip-max, .equip-info { grid-column: 3; }
   .pick-state { white-space: normal; }
+  .lane-cell { min-width: 0; max-width: 240px; }
+  .lane-cell .pick-actions { flex-wrap: wrap; }
 }

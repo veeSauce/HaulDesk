@@ -20,7 +20,7 @@ function describeLoad(load: LoadRecord): string {
 }
 
 async function ensureScout(): Promise<ScoutResult> {
-  return (await latestScout()) ?? scoutLoads({ origin: "Chicago, IL", equipment: "van", targetRpm: 2.25, maxDeadhead: 100 });
+  return (await latestScout()) ?? scoutLoads({ origin: "Chicago, IL", equipment: "V", targetRpm: 2.25, maxDeadhead: 100 });
 }
 
 function filterLoads(loads: LoadRecord[], query: string): LoadRecord[] {

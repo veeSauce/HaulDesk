@@ -14,11 +14,27 @@ export function equipGroup(equipment: string): string {
 export function equipMatch(group: string, target: string): number {
   const t = target.toLowerCase();
   if (t === "any" || t === "all") return 1;
-  if (t === "van" || t === "dry van" || t === "dry_van") {
+  const codes = target.split(/[,\s|+]+/).map((part) => part.trim().toUpperCase()).filter(Boolean);
+  if (codes.length && codes.every((code) => /^[VFRSNCDKBZOT]$/.test(code))) {
+    const groupClasses: Record<string, string[]> = {
+      van: ["V", "S"],
+      van_or_reefer: ["V", "R"],
+      reefer: ["R"],
+      flatbed: ["F", "D", "K", "N"],
+      power_only: ["O"],
+      hopper: ["B"],
+      other: ["O", "T", "C", "Z"],
+    };
+    const classes = groupClasses[group] ?? ["O"];
+    if (codes.some((code) => classes.includes(code))) return 1;
+    if (codes.includes("V") && group === "power_only") return 0.5;
+    return 0;
+  }
+  if (t === "van" || t === "dry van" || t === "dry_van" || t === "v") {
     return { van: 1, van_or_reefer: 0.9, power_only: 0.5 }[group] ?? 0;
   }
-  if (t === "reefer") return { reefer: 1, van_or_reefer: 0.9 }[group] ?? 0;
-  if (t === "flatbed") return group === "flatbed" ? 1 : 0;
+  if (t === "reefer" || t === "r") return { reefer: 1, van_or_reefer: 0.9 }[group] ?? 0;
+  if (t === "flatbed" || t === "f") return group === "flatbed" ? 1 : 0;
   return group === t ? 1 : 0;
 }
 

@@ -10,11 +10,21 @@ import {
   type SpeechHandle,
 } from "@/lib/voice";
 import { DriversPanel } from "@/components/DriversPanel";
+import { EquipmentPicker } from "@/components/EquipmentPicker";
 import { PickEmailModal } from "@/components/PickEmailModal";
 import { PickLifecycleButton } from "@/components/PickLifecycleButton";
 import { SentEmailModal } from "@/components/SentEmailModal";
 import type { PickedLoad } from "@/lib/pick-email";
 import { cargoDetailLines, formatLoadSize } from "@/lib/cargo";
+import {
+  compactWeightLabel,
+  formatWeightCapacity,
+  loadPassesEquipmentFilter,
+  parseEquipmentSelection,
+  serializeEquipmentSelection,
+  type EquipmentClassCode,
+  type EquipmentMode,
+} from "@/lib/equipment";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
 import { filterLoadsByPickupDate, formatPickupDate } from "@/lib/pickup";
@@ -122,7 +132,10 @@ export function AppShell() {
   const [origin, setOrigin] = useState("Chicago, IL");
   const [preferredDest, setPreferredDest] = useState("");
   const [pickupDate, setPickupDate] = useState("");
-  const [equipment, setEquipment] = useState("van");
+  const [equipmentCodes, setEquipmentCodes] = useState<EquipmentClassCode[]>(["V"]);
+  const [equipmentMode, setEquipmentMode] = useState<EquipmentMode>("all");
+  const [assignedOpen, setAssignedOpen] = useState(false);
+  const equipment = serializeEquipmentSelection(equipmentCodes);
   const [targetRpm, setTargetRpm] = useState("2.25");
   const [maxDeadhead, setMaxDeadhead] = useState("100");
   const [scout, setScout] = useState<ScoutResult | null>(null);
@@ -202,6 +215,7 @@ export function AppShell() {
       const params = new URLSearchParams({
         origin,
         equipment,
+        equipmentMode,
         targetRpm,
         maxDeadhead,
         pickupDate,
@@ -217,7 +231,7 @@ export function AppShell() {
     } finally {
       setScouting(false);
     }
-  }, [origin, equipment, targetRpm, maxDeadhead, pickupDate, loadDatConnector]);
+  }, [origin, equipment, equipmentMode, targetRpm, maxDeadhead, pickupDate, loadDatConnector]);
 
   const loadFleet = useCallback(async () => {
     const res = await fetch("/api/fleet");
@@ -302,9 +316,9 @@ export function AppShell() {
 
   useEffect(() => {
     loadScout(true);
-    // Re-query boards when the pickup date changes; other scout fields refresh from the button.
+    // Re-query boards when pickup date or equipment selection changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickupDate]);
+  }, [pickupDate, equipment, equipmentMode]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -336,7 +350,8 @@ export function AppShell() {
     const rows = destinationView.loads;
     return rows.filter((load) => {
       if (filterOrigin && !`${load.originCity} ${load.originState}`.toLowerCase().includes(filterOrigin.toLowerCase())) return false;
-      if (filterEquip !== "all" && load.equipmentGroup !== filterEquip && !(filterEquip === "van" && load.equipmentGroup === "van_or_reefer")) return false;
+      if (!loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode)) return false;
+      if (filterEquip !== "all" && load.equipmentClass !== filterEquip && load.equipmentGroup !== filterEquip) return false;
       if (filterRpm && (load.allInRpm ?? 0) < Number(filterRpm)) return false;
       if (filterDh && (load.deadheadMiles ?? 9999) > Number(filterDh)) return false;
       if (filterSource !== "all") {
@@ -349,13 +364,14 @@ export function AppShell() {
       }
       return true;
     });
-  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search]);
+  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search, equipmentCodes, equipmentMode]);
 
-  const topPicks = (preferredDest.trim() && !destinationView.error) || pickupDate
-    ? loads.filter((l) => l.postedRate).slice(0, 5)
+  const topPicks = ((preferredDest.trim() && !destinationView.error) || pickupDate
+    ? loads.filter((l) => l.postedRate)
     : scout?.topPicks?.length
-      ? filterLoadsByPickupDate(scout.topPicks, pickupDate, scout.fetchedAt).slice(0, 5)
-      : (scout?.loads ?? []).filter((l) => l.postedRate).slice(0, 5);
+      ? filterLoadsByPickupDate(scout.topPicks, pickupDate, scout.fetchedAt)
+      : (scout?.loads ?? []).filter((l) => l.postedRate)
+  ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode)).slice(0, 5);
   const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
   const datPill = datHeaderState(datConnector, datScoutBadge);
   const driver = fleet.find((d) => d.id === selectedDriver) ?? fleet[0];
@@ -656,12 +672,14 @@ export function AppShell() {
                   </label>
                   <label className="field">
                     <span>Equipment</span>
-                    <select value={equipment} onChange={(e) => setEquipment(e.target.value)}>
-                      <option value="van">Dry van</option>
-                      <option value="reefer">Reefer</option>
-                      <option value="flatbed">Flatbed</option>
-                      <option value="any">Any equipment</option>
-                    </select>
+                    <EquipmentPicker
+                      codes={equipmentCodes}
+                      mode={equipmentMode}
+                      onApply={(codes, mode) => {
+                        setEquipmentCodes(parseEquipmentSelection(serializeEquipmentSelection(codes)));
+                        setEquipmentMode(mode);
+                      }}
+                    />
                   </label>
                   <label className="field">
                     <span>Min $/mi</span>
@@ -729,35 +747,42 @@ export function AppShell() {
                 </div>
               </section>
 
-              <section className="panel stack">
-                <h3 style={{ margin: 0 }}>Active assigned loads</h3>
-                {fleet.filter((item) => item.assignment).length ? (
-                  <div className="roster">
-                    {fleet.filter((item) => item.assignment).map((item) => {
-                      const assigned = item.assignment!;
-                      return (
-                        <div className="assigned-row" key={assigned.id}>
-                          <div>
-                            <strong>{assigned.load.originCity}, {assigned.load.originState} → {assigned.load.destCity}, {assigned.load.destState}</strong>
-                            <div className="small muted">{item.name} · {item.truckNumber} · {assigned.loadId} · {assigned.load.source}</div>
-                          </div>
-                          <div className="row pick-actions">
-                            <PickLifecycleButton
-                              pick={pickFor(assigned.loadId)}
-                              onPick={() => openPick(assigned.load, item.id)}
-                              onReview={() => {
-                                const current = pickFor(assigned.loadId);
-                                if (current) setReviewPick(current);
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
+              <section className="panel stack assigned-accordion">
+                <button
+                  type="button"
+                  className="assigned-toggle"
+                  aria-expanded={assignedOpen}
+                  aria-controls="assigned-loads-panel"
+                  onClick={() => setAssignedOpen((open) => !open)}
+                >
+                  <span>Active Assigned Loads ({fleet.filter((item) => item.assignment).length})</span>
+                  <span className={`assigned-chevron ${assignedOpen ? "open" : ""}`} aria-hidden="true">▾</span>
+                </button>
+                <div
+                  id="assigned-loads-panel"
+                  className={`assigned-panel ${assignedOpen ? "open" : ""}`}
+                  aria-hidden={!assignedOpen}
+                >
+                  <div className="assigned-panel-inner">
+                    {fleet.filter((item) => item.assignment).length ? (
+                      <div className="roster">
+                        {fleet.filter((item) => item.assignment).map((item) => {
+                          const assigned = item.assignment!;
+                          return (
+                            <div className="assigned-row" key={assigned.id}>
+                              <div>
+                                <strong>{assigned.load.originCity}, {assigned.load.originState} → {assigned.load.destCity}, {assigned.load.destState}</strong>
+                                <div className="small muted">{item.name} · {item.truckNumber} · {assigned.loadId} · {assigned.load.source}</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="muted small">No active assigned loads.</p>
+                    )}
                   </div>
-                ) : (
-                  <p className="muted small">No active assigned loads.</p>
-                )}
+                </div>
               </section>
 
               <section className="panel stack">
@@ -772,6 +797,7 @@ export function AppShell() {
                         {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
                       </div>
                       <b className="pick-price">{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
+                      <span className="pick-weight">{compactWeightLabel(load, equipmentCodes, equipmentMode)}</span>
                       <span className="pick-miles">{mileageBreakdown(load)}</span>
                       <span className="small muted pick-broker">{load.broker}</span>
                       <span className="pick-score">Score {load.qualityScore}</span>
@@ -831,9 +857,18 @@ export function AppShell() {
                   <input value={filterOrigin} onChange={(e) => setFilterOrigin(e.target.value)} placeholder="Filter origin" />
                   <select value={filterEquip} onChange={(e) => setFilterEquip(e.target.value)}>
                     <option value="all">All equipment</option>
-                    <option value="van">Van</option>
-                    <option value="reefer">Reefer</option>
-                    <option value="flatbed">Flatbed</option>
+                    <option value="V">V · Standard Vans</option>
+                    <option value="F">F · Flatbeds</option>
+                    <option value="R">R · Reefers</option>
+                    <option value="S">S · Specialized Vans</option>
+                    <option value="N">N · Conestoga</option>
+                    <option value="C">C · Containers</option>
+                    <option value="D">D · Standard Decks</option>
+                    <option value="K">K · Specialized Decks</option>
+                    <option value="B">B · Dry Bulk</option>
+                    <option value="Z">Z · Hazardous Materials</option>
+                    <option value="O">O · Other Equipment</option>
+                    <option value="T">T · Tankers</option>
                   </select>
                   <input value={filterRpm} onChange={(e) => setFilterRpm(e.target.value)} placeholder="Min all-in RPM" />
                   <input value={filterDh} onChange={(e) => setFilterDh(e.target.value)} placeholder="Max deadhead" />
@@ -843,35 +878,16 @@ export function AppShell() {
                     <thead>
                       <tr>
                         <th>Score</th><th>Lane</th><th>Pickup</th><th>Equip</th><th>Cargo</th><th>Rate</th><th>All-in RPM</th>
-                        <th>DH</th><th>Miles</th><th>Broker</th><th>Source</th><th></th>
+                        <th>DH</th><th>Miles</th><th>Broker</th><th>Source</th>
                       </tr>
                     </thead>
                     <tbody>
                       {loads.slice(0, 80).map((load) => (
                         <tr key={load.id}>
                           <td>{load.qualityScore}</td>
-                          <td>
+                          <td className="lane-cell">
                             {load.originCity}, {load.originState} → {load.destCity}, {load.destState}
                             {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
-                          </td>
-                          <td>{formatPickupDate(load.pickupDate, scout?.fetchedAt)}</td>
-                          <td>{load.equipment}</td>
-                          <td className="cargo-cell">
-                            <strong>{formatLoadSize(load.loadSize)}</strong>
-                            {cargoDetailLines(load).map((line) => (
-                              <span className="cargo-detail" key={line} title={line}>{line}</span>
-                            ))}
-                          </td>
-                          <td>{load.postedRate ? `$${load.postedRate}` : load.rateNote}</td>
-                          <td>{load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}` : "—"}</td>
-                          <td>{load.deadheadMiles ?? "—"}</td>
-                          <td>{load.loadedMiles ?? "—"}</td>
-                          <td>{load.broker}</td>
-                          <td>
-                            {load.source} <Badge kind={load.sourceKind} />
-                            {load.alsoOn?.length ? <span className="also-on">Also on {load.alsoOn.join(", ")}</span> : null}
-                          </td>
-                          <td>
                             <div className="row pick-actions">
                               <PickLifecycleButton
                                 pick={pickFor(load.id)}
@@ -889,6 +905,24 @@ export function AppShell() {
                                 Assign to Driver
                               </button>
                             </div>
+                          </td>
+                          <td>{formatPickupDate(load.pickupDate, scout?.fetchedAt)}</td>
+                          <td>{load.equipmentCode ? `${load.equipmentCode} · ` : ""}{load.equipmentSubtype || load.equipment}</td>
+                          <td className="cargo-cell">
+                            <strong>{formatLoadSize(load.loadSize)}</strong>
+                            <span className="cargo-detail">{formatWeightCapacity(load, equipmentCodes, equipmentMode)}</span>
+                            {cargoDetailLines({ ...load, weightLbs: null }).map((line) => (
+                              <span className="cargo-detail" key={line} title={line}>{line}</span>
+                            ))}
+                          </td>
+                          <td>{load.postedRate ? `$${load.postedRate}` : load.rateNote}</td>
+                          <td>{load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}` : "—"}</td>
+                          <td>{load.deadheadMiles ?? "—"}</td>
+                          <td>{load.loadedMiles ?? "—"}</td>
+                          <td>{load.broker}</td>
+                          <td>
+                            {load.source} <Badge kind={load.sourceKind} />
+                            {load.alsoOn?.length ? <span className="also-on">Also on {load.alsoOn.join(", ")}</span> : null}
                           </td>
                         </tr>
                       ))}
@@ -922,6 +956,11 @@ export function AppShell() {
                       <div>
                         <strong>{item.name}</strong> · {item.truckNumber} · {item.corridor.highways}
                         <div className="small muted">{dutyLabel(item.dutyStatus)} · {item.equipment}</div>
+                        <div className="small">
+                          {item.assignment
+                            ? `Assigned ${item.assignment.load.originCity}, ${item.assignment.load.originState} → ${item.assignment.load.destCity}, ${item.assignment.load.destState} · ${item.assignment.loadId}`
+                            : "No active assigned load"}
+                        </div>
                         <div className="row" style={{ marginTop: 4 }}>
                           <span className={`badge insurance ${item.insuranceStatus === "active" ? "ok" : item.insuranceStatus === "expiring_soon" ? "warning" : item.insuranceStatus === "expired" ? "critical" : "pending"}`}>
                             {insuranceLabel(item.insuranceStatus)}
@@ -944,6 +983,11 @@ export function AppShell() {
                 {driver ? (
                   <div className="source">
                     <strong>{driver.name} corridor watch</strong>
+                    <p className="small">
+                      {driver.assignment
+                        ? `Assigned load ${driver.assignment.loadId}: ${driver.assignment.load.originCity}, ${driver.assignment.load.originState} → ${driver.assignment.load.destCity}, ${driver.assignment.load.destState}`
+                        : "No active assigned load"}
+                    </p>
                     <p className="small">CDL {driver.cdlExpires} · Medical {driver.medicalExpires}</p>
                     {(driver.weatherAlerts.length ? driver.weatherAlerts : []).slice(0, 5).map((alert) => (
                       <p className="small" key={alert.id}><Badge kind={alert.sourceKind} /> {alert.event}: {alert.headline}</p>

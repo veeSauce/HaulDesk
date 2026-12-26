@@ -12,6 +12,10 @@ export type LoadRecord = {
   destState: string;
   equipment: string;
   equipmentGroup: string;
+  equipmentCode?: string;
+  equipmentClass?: string;
+  equipmentClasses?: string[];
+  equipmentSubtype?: string;
   loadSize: string;
   weightLbs: number | null;
   lengthFt?: number | null;
@@ -63,8 +67,10 @@ export type ScoutResult = {
   targetRpm: number;
   maxDeadhead: number;
   pickupDate?: string;
+  equipmentMode?: "all" | "only";
   cargoSchema?: number;
   pickupSchema?: number;
+  equipmentSchema?: number;
   truck: { lat: number; lon: number } | null;
   sources: SourceStatus[];
   loads: LoadRecord[];
