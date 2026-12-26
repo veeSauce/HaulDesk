@@ -1,4 +1,5 @@
 import { cleanCargoNote, lengthFromFeet } from "@/lib/cargo";
+import { extractEmail } from "@/lib/pick-email";
 import { normalizePickupDate } from "@/lib/pickup";
 import { money, num, titleCase } from "@/lib/score";
 
@@ -24,6 +25,7 @@ export type DatRawLoad = {
   postedRate: number | null;
   rateNote: string;
   broker: string;
+  brokerEmail?: string;
 };
 
 export type DatConnectorStatus = {
@@ -269,6 +271,7 @@ export function normalizeDatMatch(raw: unknown): DatRawLoad | null {
     postedRate,
     rateNote: postedRate ? "Posted" : "No rate posted",
     broker: String(poster.companyName ?? poster.name ?? asset.companyName ?? "DAT One posting"),
+    brokerEmail: extractEmail(poster.email, poster.contactEmail, asset.contactEmail, row.email),
   };
 }
 

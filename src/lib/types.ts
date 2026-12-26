@@ -26,6 +26,7 @@ export type LoadRecord = {
   loadedRpm: number | null;
   allInRpm: number | null;
   broker: string;
+  brokerEmail?: string;
   seenOn?: string[];
   alsoOn?: string[];
   qualityScore: number;
@@ -140,6 +141,7 @@ export type DriverRecord = {
   equipment: string;
   homeBase: string;
   phone: string;
+  email: string;
   cdlExpires: string;
   medicalExpires: string;
   hosDriveRemainingMin: number;

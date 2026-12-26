@@ -56,6 +56,7 @@ function mapDriver(row: DriverRow): DriverRecord {
     insurance_agent_email: (row as DriverRow & { insurance_agent_email?: string }).insurance_agent_email ?? "",
     insurance_policy_number: (row as DriverRow & { insurance_policy_number?: string }).insurance_policy_number ?? "",
     insurance_expires: (row as DriverRow & { insurance_expires?: string | Date | null }).insurance_expires ?? null,
+    email: (row as DriverRow & { email?: string }).email ?? "",
   });
 }
 
@@ -350,6 +351,7 @@ function liveOnlyDriver(vehicle: EldVehicle, providerLabel: string, template: Li
     equipment: "ELD vehicle",
     homeBase: "ELD",
     phone: "",
+    email: "",
     dutyStatus: vehicle.speedMph > 3 ? "on_load" : "available",
     insuranceStatus: "pending",
     insuranceCompany: "",

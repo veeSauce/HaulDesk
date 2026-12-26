@@ -24,6 +24,7 @@ export type DriverInput = {
   equipment: string;
   homeBase: string;
   phone: string;
+  email?: string;
   dutyStatus: string;
   insuranceStatus?: string;
   insuranceCompany?: string;
@@ -41,6 +42,7 @@ type DriverRow = {
   equipment: string;
   home_base: string;
   phone: string;
+  email: string | null;
   cdl_expires: string | Date;
   medical_expires: string | Date;
   hos_drive_remaining_min: number;
@@ -104,6 +106,7 @@ export async function ensureDriverInsuranceColumns(): Promise<void> {
     await sql(`alter table drivers add column if not exists insurance_agent_email text not null default ''`);
     await sql(`alter table drivers add column if not exists insurance_policy_number text not null default ''`);
     await sql(`alter table drivers add column if not exists insurance_expires date`);
+    await sql(`alter table drivers add column if not exists email text not null default ''`);
   })().catch((error: unknown) => {
     schemaReady.driverInsuranceReady = undefined;
     throw error;
@@ -120,6 +123,7 @@ export function mapDriverRow(row: DriverRow): DriverRecord {
     equipment: row.equipment,
     homeBase: row.home_base,
     phone: row.phone,
+    email: row.email ?? "",
     cdlExpires: isoDate(row.cdl_expires) ?? "",
     medicalExpires: isoDate(row.medical_expires) ?? "",
     hosDriveRemainingMin: Number(row.hos_drive_remaining_min),
@@ -177,15 +181,18 @@ function readProfile(input: DriverInput) {
   const name = cleanText(input.name, 80);
   const truckNumber = cleanText(input.truckNumber, 20);
   const phone = cleanText(input.phone, 40);
+  const email = cleanText(input.email, 120);
   if (name.length < 2) throw new Error("Driver name is required.");
   if (!truckNumber) throw new Error("Truck number is required.");
   if (!phone) throw new Error("Phone number is required.");
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Driver email must be a valid email address.");
   return {
     name,
     truckNumber,
     equipment: requireEquipment(input.equipment),
     homeBase: requireHomeBase(input.homeBase),
     phone,
+    email,
     dutyStatus: normalizeDutyStatus(input.dutyStatus || "available"),
   };
 }
@@ -211,14 +218,14 @@ export async function addDriver(input: DriverInput): Promise<DriverRecord> {
   const id = `drv-${Date.now().toString(36)}`;
   await sql(
     `insert into drivers (
-      id, name, truck_number, equipment, home_base, phone, cdl_expires, medical_expires,
+      id, name, truck_number, equipment, home_base, phone, email, cdl_expires, medical_expires,
       hos_drive_remaining_min, hos_duty_remaining_min, corridor_id, duty_status,
       insurance_status, insurance_company, insurance_agent_name, insurance_agent_phone,
       insurance_agent_email, insurance_policy_number, insurance_expires
     ) values (
-      $1, $2, $3, $4, $5, $6, '2028-12-31', '2028-12-31',
-      660, 840, $7, $8,
-      $9, $10, $11, $12, $13, $14, $15
+      $1, $2, $3, $4, $5, $6, $7, '2028-12-31', '2028-12-31',
+      660, 840, $8, $9,
+      $10, $11, $12, $13, $14, $15, $16
     )`,
     [
       id,
@@ -227,6 +234,7 @@ export async function addDriver(input: DriverInput): Promise<DriverRecord> {
       profile.equipment,
       profile.homeBase,
       profile.phone,
+      profile.email,
       corridorForHome(profile.homeBase),
       profile.dutyStatus,
       insurance.status,
@@ -253,6 +261,7 @@ export async function updateDriver(driverId: string, input: Partial<DriverInput>
     equipment: input.equipment ?? current.equipment,
     homeBase: input.homeBase ?? current.homeBase,
     phone: input.phone ?? current.phone,
+    email: input.email ?? current.email,
     dutyStatus: input.dutyStatus ?? current.dutyStatus,
   });
   const insurance = readInsurance({
@@ -271,11 +280,11 @@ export async function updateDriver(driverId: string, input: Partial<DriverInput>
   }
   await sql(
     `update drivers set
-      name = $2, truck_number = $3, equipment = $4, home_base = $5, phone = $6,
-      corridor_id = $7, duty_status = $8,
-      insurance_status = $9, insurance_company = $10, insurance_agent_name = $11,
-      insurance_agent_phone = $12, insurance_agent_email = $13, insurance_policy_number = $14,
-      insurance_expires = $15
+      name = $2, truck_number = $3, equipment = $4, home_base = $5, phone = $6, email = $7,
+      corridor_id = $8, duty_status = $9,
+      insurance_status = $10, insurance_company = $11, insurance_agent_name = $12,
+      insurance_agent_phone = $13, insurance_agent_email = $14, insurance_policy_number = $15,
+      insurance_expires = $16
      where id = $1`,
     [
       driverId,
@@ -284,6 +293,7 @@ export async function updateDriver(driverId: string, input: Partial<DriverInput>
       profile.equipment,
       profile.homeBase,
       profile.phone,
+      profile.email,
       corridorForHome(profile.homeBase),
       profile.dutyStatus,
       insurance.status,

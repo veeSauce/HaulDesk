@@ -4,6 +4,7 @@ import { datConnectorStatus, fetchDatLoads } from "@/lib/dat";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
+import { extractEmail } from "@/lib/pick-email";
 import { filterLoadsByPickupDate, normalizePickupDate } from "@/lib/pickup";
 import { BROWSER_UA, publicFetch } from "@/lib/http";
 import { equipGroup, equipMatch, money, num, scoreLoad, titleCase } from "@/lib/score";
@@ -120,6 +121,7 @@ async function fetchTrulos(state: string): Promise<{ loads: RawLoad[]; status: S
           postedRate: rate,
           rateNote: rate ? "Posted" : String(row.Rate).toLowerCase() === "call" ? "Call for rate" : "No rate posted",
           broker: String(row.CompanyName ?? "").trim(),
+          brokerEmail: extractEmail(row.CompanyName, row.comment, row.Email, row.ContactEmail),
         });
       }
       hasMore = Boolean(data.hasMore);
@@ -224,6 +226,7 @@ async function fetchTql(city: string, state: string, pickupDate?: string): Promi
         postedRate: rate,
         rateNote: rate ? "Posted" : "No rate shown to guests",
         broker: `TQL${row.SalesPersonFirstName ? ` (rep: ${row.SalesPersonFirstName})` : ""}`,
+        brokerEmail: extractEmail(row.SalesPersonEmail, row.ContactEmail, row.Email, row.Notes, row.LoadInstructions),
       });
     }
     status.ok = true;
@@ -324,6 +327,7 @@ async function fetch123(city: string, state: string): Promise<{ loads: RawLoad[]
       postedRate: null,
       rateNote: "Rate hidden (sign-up required)",
       broker: "Hidden (sign-up required)",
+      brokerEmail: extractEmail(row.notes, row.details, row.commodity),
     });
   }
   status.ok = okPages > 0;

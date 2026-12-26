@@ -168,6 +168,7 @@ function fillFrom(keep: LoadRecord, other: LoadRecord): LoadRecord {
     next.rateNote = other.rateNote || "Posted";
   }
   if (!realBroker(next.broker) && realBroker(other.broker)) next.broker = other.broker;
+  if (!next.brokerEmail && other.brokerEmail) next.brokerEmail = other.brokerEmail;
   if (next.loadedMiles == null && other.loadedMiles != null) {
     next.loadedMiles = other.loadedMiles;
     next.loadedMilesBasis = other.loadedMilesBasis;

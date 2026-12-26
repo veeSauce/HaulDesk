@@ -427,6 +427,8 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   gap: 8px;
   margin-top: 10px;
 }
+.profile-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.profile-span { grid-column: 1 / -1; }
 .driver-roster-row {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) auto minmax(140px, 180px) auto;
@@ -441,6 +443,81 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
 .driver-edit { grid-column: 1 / -1; }
 .badge.pending { color: var(--muted); }
 .badge.insurance { text-transform: none; letter-spacing: 0.01em; }
+.pick-actions { justify-content: flex-end; flex-wrap: wrap; }
+.badge.picked { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 50%, var(--line)); text-transform: none; }
+.pick-state {
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.pick-state.awaiting {
+  background: #f5c518;
+  color: #1a1304;
+}
+.pick-state.confirmed {
+  background: #1f9d55;
+  color: #fff;
+}
+button.assign-ready {
+  border: 1px solid #1f9d55;
+  background: color-mix(in srgb, #1f9d55 16%, var(--bg-elev));
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-weight: 600;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sent-body {
+  white-space: pre-wrap;
+  margin: 10px 0;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: inherit;
+  max-height: 360px;
+  overflow: auto;
+}
+.assigned-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 12px;
+  background: var(--bg-soft);
+  border-radius: 12px;
+}
+.pick-modal {
+  width: min(760px, 100%);
+  max-height: min(90vh, 920px);
+  overflow: auto;
+}
+.pick-modal textarea {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  color: inherit;
+  font: inherit;
+}
+.mail-checklist { margin: 6px 0 10px; padding-left: 18px; }
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  border-radius: 999px;
+  padding: 8px 14px;
+  color: inherit;
+}
 .assign-pop {
   position: fixed;
   right: 24px;
@@ -478,8 +555,8 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   .pick-miles, .pick-broker, .pick-score { grid-column: 2 / -1; }
 }
 @media (max-width: 700px) {
-  .kpis, .sources, .filters, .lookup, .driver-form { grid-template-columns: 1fr; }
-  .driver-roster-row { grid-template-columns: 1fr; }
+  .kpis, .sources, .filters, .lookup, .driver-form, .profile-form { grid-template-columns: 1fr; }
+  .driver-roster-row, .assigned-row { grid-template-columns: 1fr; }
   .assign-pop { right: 12px; left: 12px; width: auto; bottom: 12px; }
   .topbar, .tabs { padding-left: 12px; padding-right: 12px; }
   .layout { padding-left: 12px; padding-right: 44px; }
@@ -488,5 +565,6 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   .top-actions { justify-content: flex-start; width: 100%; }
   .header-updated { white-space: normal; }
   .pick { grid-template-columns: auto minmax(0, 1fr); }
-  .pick-price, .pick-miles, .pick-broker, .pick-score, .pick .ghost { grid-column: 2; }
+  .pick-price, .pick-miles, .pick-broker, .pick-score, .pick .ghost, .pick .pick-actions { grid-column: 2; }
+  .pick-state { white-space: normal; }
 }

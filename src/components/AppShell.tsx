@@ -10,6 +10,10 @@ import {
   type SpeechHandle,
 } from "@/lib/voice";
 import { DriversPanel } from "@/components/DriversPanel";
+import { PickEmailModal } from "@/components/PickEmailModal";
+import { PickLifecycleButton } from "@/components/PickLifecycleButton";
+import { SentEmailModal } from "@/components/SentEmailModal";
+import type { PickedLoad } from "@/lib/pick-email";
 import { cargoDetailLines, formatLoadSize } from "@/lib/cargo";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
@@ -159,6 +163,11 @@ export function AppShell() {
   const [eldTestNote, setEldTestNote] = useState("");
   const [fleetLabel, setFleetLabel] = useState("ELD: Simulated. Markers follow interstate coordinates and are not a connected truck GPS account.");
   const [driversOpen, setDriversOpen] = useState(false);
+  const [picks, setPicks] = useState<PickedLoad[]>([]);
+  const [pickLoad, setPickLoad] = useState<LoadRecord | null>(null);
+  const [pickDriverId, setPickDriverId] = useState("");
+  const [reviewPick, setReviewPick] = useState<PickedLoad | null>(null);
+  const [mailNote, setMailNote] = useState("Add SMTP_PASS in App Secrets: the 16-character Gmail App Password for vjabbal2018@gmail.com.");
   const [listening, setListening] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
@@ -220,6 +229,15 @@ export function AppShell() {
     }
   }, []);
 
+  const loadPicks = useCallback(async () => {
+    const res = await fetch("/api/loads/picks");
+    const data = await res.json();
+    if (res.ok) {
+      setPicks(data.picks ?? []);
+      if (data.mailNote) setMailNote(data.mailNote);
+    }
+  }, []);
+
   const loadBilling = useCallback(async () => {
     const res = await fetch("/api/billing");
     const data = await res.json();
@@ -278,6 +296,7 @@ export function AppShell() {
     loadFleet();
     loadBilling();
     loadDatConnector();
+    loadPicks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -354,7 +373,23 @@ export function AppShell() {
     setCarrier(data);
   }
 
+  function pickFor(loadId: string) {
+    return picks.find((item) => item.loadId === loadId);
+  }
+
+  function openPick(load: LoadRecord, driverId = "") {
+    const existing = pickFor(load.id);
+    if (existing) {
+      setReviewPick(existing);
+      return;
+    }
+    const assigned = fleet.find((item) => item.assignment?.loadId === load.id);
+    setPickDriverId(driverId || assigned?.id || "");
+    setPickLoad(load);
+  }
+
   function openAssign(loadId: string) {
+    if (pickFor(loadId)?.lifecycle !== "confirmed") return;
     const roster = fleet.filter((item) => !item.id.startsWith("eld-"));
     const preferred = roster.find((item) => item.dutyStatus === "available") ?? roster[0];
     if (preferred) setAssignDriver(preferred.id);
@@ -695,6 +730,37 @@ export function AppShell() {
               </section>
 
               <section className="panel stack">
+                <h3 style={{ margin: 0 }}>Active assigned loads</h3>
+                {fleet.filter((item) => item.assignment).length ? (
+                  <div className="roster">
+                    {fleet.filter((item) => item.assignment).map((item) => {
+                      const assigned = item.assignment!;
+                      return (
+                        <div className="assigned-row" key={assigned.id}>
+                          <div>
+                            <strong>{assigned.load.originCity}, {assigned.load.originState} → {assigned.load.destCity}, {assigned.load.destState}</strong>
+                            <div className="small muted">{item.name} · {item.truckNumber} · {assigned.loadId} · {assigned.load.source}</div>
+                          </div>
+                          <div className="row pick-actions">
+                            <PickLifecycleButton
+                              pick={pickFor(assigned.loadId)}
+                              onPick={() => openPick(assigned.load, item.id)}
+                              onReview={() => {
+                                const current = pickFor(assigned.loadId);
+                                if (current) setReviewPick(current);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="muted small">No active assigned loads.</p>
+                )}
+              </section>
+
+              <section className="panel stack">
                 <h3 style={{ margin: 0 }}>AI-scored top picks</h3>
                 <div className="picks">
                   {topPicks.map((load, index) => (
@@ -709,7 +775,23 @@ export function AppShell() {
                       <span className="pick-miles">{mileageBreakdown(load)}</span>
                       <span className="small muted pick-broker">{load.broker}</span>
                       <span className="pick-score">Score {load.qualityScore}</span>
-                      <button className="ghost" onClick={() => openAssign(load.id)}>Assign</button>
+                      <div className="row pick-actions">
+                        <PickLifecycleButton
+                          pick={pickFor(load.id)}
+                          onPick={() => openPick(load)}
+                          onReview={() => {
+                            const current = pickFor(load.id);
+                            if (current) setReviewPick(current);
+                          }}
+                        />
+                        <button
+                          className={pickFor(load.id)?.lifecycle === "confirmed" ? "assign-ready" : "ghost"}
+                          disabled={pickFor(load.id)?.lifecycle !== "confirmed"}
+                          onClick={() => openAssign(load.id)}
+                        >
+                          Assign to Driver
+                        </button>
+                      </div>
                     </div>
                   ))}
                   {!topPicks.length ? <p className="muted">Scout live loads to score top picks.</p> : null}
@@ -789,7 +871,25 @@ export function AppShell() {
                             {load.source} <Badge kind={load.sourceKind} />
                             {load.alsoOn?.length ? <span className="also-on">Also on {load.alsoOn.join(", ")}</span> : null}
                           </td>
-                          <td><button className="ghost" onClick={() => openAssign(load.id)}>Assign</button></td>
+                          <td>
+                            <div className="row pick-actions">
+                              <PickLifecycleButton
+                                pick={pickFor(load.id)}
+                                onPick={() => openPick(load)}
+                                onReview={() => {
+                                  const current = pickFor(load.id);
+                                  if (current) setReviewPick(current);
+                                }}
+                              />
+                              <button
+                                className={pickFor(load.id)?.lifecycle === "confirmed" ? "assign-ready" : "ghost"}
+                                disabled={pickFor(load.id)?.lifecycle !== "confirmed"}
+                                onClick={() => openAssign(load.id)}
+                              >
+                                Assign to Driver
+                              </button>
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -1161,6 +1261,30 @@ export function AppShell() {
 
       {driversOpen ? (
         <DriversPanel fleet={fleet} onClose={() => setDriversOpen(false)} onChanged={loadFleet} />
+      ) : null}
+
+      {pickLoad ? (
+        <PickEmailModal
+          load={pickLoad}
+          fleet={fleet}
+          initialDriverId={pickDriverId}
+          mailNote={mailNote}
+          onClose={() => setPickLoad(null)}
+          onPicked={async () => {
+            await loadPicks();
+          }}
+        />
+      ) : null}
+
+      {reviewPick ? (
+        <SentEmailModal
+          pick={reviewPick}
+          onClose={() => setReviewPick(null)}
+          onConfirmed={async () => {
+            await loadPicks();
+            setReviewPick(null);
+          }}
+        />
       ) : null}
 
       {assignLoadId ? (

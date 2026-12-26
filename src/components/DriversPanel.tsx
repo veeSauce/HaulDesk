@@ -16,6 +16,7 @@ type Draft = {
   equipment: string;
   homeBase: string;
   phone: string;
+  email: string;
   dutyStatus: string;
   insuranceStatus: InsuranceStatus;
   insuranceCompany: string;
@@ -32,6 +33,7 @@ const emptyDraft = (): Draft => ({
   equipment: "Dry Van",
   homeBase: "",
   phone: "",
+  email: "",
   dutyStatus: "available",
   insuranceStatus: "pending",
   insuranceCompany: "",
@@ -49,6 +51,7 @@ function draftFrom(driver: DriverRecord): Draft {
     equipment: driver.equipment,
     homeBase: driver.homeBase,
     phone: driver.phone,
+    email: driver.email,
     dutyStatus: driver.dutyStatus,
     insuranceStatus: driver.insuranceStatus,
     insuranceCompany: driver.insuranceCompany,
@@ -208,6 +211,7 @@ export function DriversPanel({
       </label>
       <label className="field"><span>Home city</span><input value={draft.homeBase} onChange={(e) => setField("homeBase", e.target.value)} placeholder="Chicago, IL" /></label>
       <label className="field"><span>Phone</span><input value={draft.phone} onChange={(e) => setField("phone", e.target.value)} /></label>
+      <label className="field"><span>Email (optional)</span><input value={draft.email} onChange={(e) => setField("email", e.target.value)} placeholder="driver@example.com" /></label>
       <label className="field">
         <span>Status</span>
         <select value={draft.dutyStatus} onChange={(e) => setField("dutyStatus", e.target.value)}>
@@ -259,7 +263,7 @@ export function DriversPanel({
               <div className="driver-roster-row" key={driver.id}>
                 <div className="driver-roster-main">
                   <strong>{driver.name}</strong>
-                  <span className="small muted">{driver.truckNumber} · {driver.equipment} · {driver.homeBase} · {driver.phone}</span>
+                  <span className="small muted">{driver.truckNumber} · {driver.equipment} · {driver.homeBase} · {driver.phone}{driver.email ? ` · ${driver.email}` : ""}</span>
                   <span className="small muted">
                     {driver.insuranceCompany || "No insurance company"} · {driver.insurancePolicyNumber || "No policy"} · {driver.insuranceExpires || "No expiration"}
                   </span>

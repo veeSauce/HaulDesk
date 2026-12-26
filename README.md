@@ -10,6 +10,7 @@ Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and 
 - FMCSA SAFER carrier lookup by USDOT or MC
 - ELD connector for Motive, Samsara, Geotab, or Omnitracs. Live vehicle locations are used only after Test Connection succeeds; otherwise telemetry stays labeled ELD: Simulated. API secrets stay in App Secrets.
 - Dispatcher Manage Drivers roster adds, removes, and updates driver status and insurance. Safety, Driver, and load assignment read the same saved roster.
+- Pick on a Dispatcher load sends a broker outreach email using the saved dispatcher profile, including company address, phone, USDOT, and MC. The button then turns yellow (`Sent · Awaiting Reply`) and opens the exact sent message. `POST /api/loads/confirm-broker` or Mark Broker Confirmed turns the button green and enables Assign to Driver. Test Email sends a copy to the dispatcher. Server sending uses Gmail SMTP when `SMTP_PASS` is set: the 16-character Gmail App Password for `vjabbal2018@gmail.com`. Host, port, and user default to `smtp.gmail.com`, `465`, and that Gmail address. `RESEND_API_KEY` remains an optional fallback. Until `SMTP_PASS` is set, the outreach is recorded and Open in Email App and Copy Email stay available.
 - Live National Weather Service alerts along each corridor
 - Persistent load assignment and driver milestones
 - Heuristic AI operations agent with optional LLM synthesis when `XAI_API_KEY` is set
