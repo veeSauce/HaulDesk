@@ -25,7 +25,8 @@ export async function GET(request: Request) {
         cached &&
         cached.origin.toLowerCase() === origin.toLowerCase() &&
         (cached.pickupDate || "") === pickupDate &&
-        cached.cargoSchema === 1
+        cached.cargoSchema === 1 &&
+        cached.pickupSchema === 1
       ) {
         return Response.json(cached, { headers: { "cache-control": "no-store" } });
       }

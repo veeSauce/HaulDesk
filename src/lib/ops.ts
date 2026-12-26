@@ -1,7 +1,8 @@
 import { sql } from "@/lib/db";
 import { corridorById } from "@/lib/corridors";
-import { geocode, interpolateRoute, roadMi, routeMiles } from "@/lib/geo";
+import { ensureDriverInsuranceColumns, mapDriverRow } from "@/lib/drivers";
 import { liveEldVehicles, type EldVehicle } from "@/lib/eld";
+import { geocode, interpolateRoute, parseOrigin, roadMi, routeMiles } from "@/lib/geo";
 import { alertsForStates, weatherDelayMinutes } from "@/lib/weather";
 import type {
   AgentEvent,
@@ -40,31 +41,22 @@ type AssignmentRow = {
   active: boolean;
 };
 
-function isoDate(value: string | Date): string {
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  return String(value).slice(0, 10);
-}
-
 function isoTs(value: string | Date | null): string | null {
   if (!value) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
 function mapDriver(row: DriverRow): DriverRecord {
-  return {
-    id: row.id,
-    name: row.name,
-    truckNumber: row.truck_number,
-    equipment: row.equipment,
-    homeBase: row.home_base,
-    phone: row.phone,
-    cdlExpires: isoDate(row.cdl_expires),
-    medicalExpires: isoDate(row.medical_expires),
-    hosDriveRemainingMin: Number(row.hos_drive_remaining_min),
-    hosDutyRemainingMin: Number(row.hos_duty_remaining_min),
-    corridorId: row.corridor_id,
-    dutyStatus: row.duty_status,
-  };
+  return mapDriverRow({
+    ...row,
+    insurance_status: "insurance_status" in row ? String((row as DriverRow & { insurance_status?: string }).insurance_status ?? "pending") : "pending",
+    insurance_company: (row as DriverRow & { insurance_company?: string }).insurance_company ?? "",
+    insurance_agent_name: (row as DriverRow & { insurance_agent_name?: string }).insurance_agent_name ?? "",
+    insurance_agent_phone: (row as DriverRow & { insurance_agent_phone?: string }).insurance_agent_phone ?? "",
+    insurance_agent_email: (row as DriverRow & { insurance_agent_email?: string }).insurance_agent_email ?? "",
+    insurance_policy_number: (row as DriverRow & { insurance_policy_number?: string }).insurance_policy_number ?? "",
+    insurance_expires: (row as DriverRow & { insurance_expires?: string | Date | null }).insurance_expires ?? null,
+  });
 }
 
 function mapAssignment(row: AssignmentRow): AssignmentRecord {
@@ -116,6 +108,7 @@ export async function recentEvents(limit = 40): Promise<AgentEvent[]> {
 }
 
 export async function listDrivers(): Promise<DriverRecord[]> {
+  await ensureDriverInsuranceColumns();
   const rows = await sql<DriverRow>("select * from drivers order by name");
   return rows.map(mapDriver);
 }
@@ -163,10 +156,30 @@ async function simulatedFleet(): Promise<LiveDriver[]> {
       weatherByCorridor.set(id, await alertsForStates(corridorById(id).states));
     }),
   );
+  const homeStates = [...new Set(drivers.flatMap((driver) => {
+    if (byDriver.get(driver.id)) return [];
+    const home = parseOrigin(driver.homeBase);
+    return home ? [home.state] : [];
+  }))];
+  const weatherByHome = new Map<string, Awaited<ReturnType<typeof alertsForStates>>>();
+  await Promise.all(homeStates.map(async (state) => {
+    weatherByHome.set(state, await alertsForStates([state]));
+  }));
 
   return drivers.map((driver) => {
     const assignment = byDriver.get(driver.id) ?? null;
-    const corridor = corridorById(driver.corridorId);
+    const home = !assignment ? parseOrigin(driver.homeBase) : null;
+    const homePoint = home ? geocode(home.city, home.state) : null;
+    const corridor = !assignment && home && homePoint
+      ? {
+          id: driver.corridorId,
+          name: `${driver.homeBase} home`,
+          highways: "Home base",
+          states: [home.state],
+          waypoints: [homePoint, homePoint],
+          cruiseMph: 0,
+        }
+      : corridorById(driver.corridorId);
     const progress = progressFor(driver, assignment, now);
     const point = interpolateRoute(corridor.waypoints, progress);
     const moving = Boolean(assignment && ["loaded", "in_transit"].includes(assignment.milestone) && corridor.cruiseMph > 0);
@@ -177,7 +190,9 @@ async function simulatedFleet(): Promise<LiveDriver[]> {
     const remainingMiles = assignment
       ? Math.max(4, Math.round((roadMi(point, dest) ?? routeMiles(corridor.waypoints) * (1 - progress)) ))
       : null;
-    const alerts = weatherByCorridor.get(driver.corridorId) ?? [];
+    const alerts = !assignment && home
+      ? weatherByHome.get(home.state) ?? []
+      : weatherByCorridor.get(driver.corridorId) ?? [];
     const delayMin = weatherDelayMinutes(alerts);
     const driveHours = remainingMiles != null ? remainingMiles / Math.max(45, speedMph || corridor.cruiseMph || 52) : 0;
     const eta = assignment && remainingMiles != null ? new Date(now + (driveHours * 60 + delayMin) * 60000) : null;
@@ -335,7 +350,14 @@ function liveOnlyDriver(vehicle: EldVehicle, providerLabel: string, template: Li
     equipment: "ELD vehicle",
     homeBase: "ELD",
     phone: "",
-    dutyStatus: vehicle.speedMph > 3 ? "driving" : "available",
+    dutyStatus: vehicle.speedMph > 3 ? "on_load" : "available",
+    insuranceStatus: "pending",
+    insuranceCompany: "",
+    insuranceAgentName: "",
+    insuranceAgentPhone: "",
+    insuranceAgentEmail: "",
+    insurancePolicyNumber: "",
+    insuranceExpires: null,
     telemetryKind: "live",
     telemetryLabel: `ELD: Live (${providerLabel}) — location from the connected provider`,
     position: {
@@ -396,7 +418,7 @@ export async function assignLoad(driverId: string, load: LoadRecord): Promise<As
      values ($1, $2, $3, $4::jsonb, 'assigned', $5, true)`,
     [id, load.id, driverId, JSON.stringify(load), expected],
   );
-  await sql("update drivers set duty_status = 'assigned' where id = $1", [driverId]);
+  await sql("update drivers set duty_status = 'on_load' where id = $1", [driverId]);
   await logEvent(
     "dispatch",
     `Assigned ${load.originCity}, ${load.originState} → ${load.destCity}, ${load.destState} to driver ${driverId}.`,
@@ -423,7 +445,7 @@ export async function updateMilestone(driverId: string, milestone: DriverMilesto
     rows[0].id,
   ]);
   await sql("update drivers set duty_status = $1 where id = $2", [
-    milestone === "delivered" ? "available" : milestone,
+    milestone === "delivered" ? "available" : "on_load",
     driverId,
   ]);
   await logEvent("driver", `Driver ${driverId} marked ${milestone.replace("_", " ")}.`, "info", { driverId, milestone });

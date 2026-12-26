@@ -416,6 +416,38 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   padding: 18px;
   box-shadow: var(--shadow);
 }
+.driver-modal {
+  width: min(920px, 100%);
+  max-height: min(88vh, 920px);
+  overflow: auto;
+}
+.driver-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.driver-roster-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) auto minmax(140px, 180px) auto;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 12px;
+  background: var(--bg-soft);
+  border-radius: 12px;
+}
+.driver-roster-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.driver-status-field { min-width: 0; }
+.driver-edit { grid-column: 1 / -1; }
+.badge.pending { color: var(--muted); }
+.badge.insurance { text-transform: none; letter-spacing: 0.01em; }
+.assign-pop {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  width: min(320px, calc(100vw - 32px));
+  z-index: 40;
+}
 .plan-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -446,7 +478,9 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   .pick-miles, .pick-broker, .pick-score { grid-column: 2 / -1; }
 }
 @media (max-width: 700px) {
-  .kpis, .sources, .filters, .lookup { grid-template-columns: 1fr; }
+  .kpis, .sources, .filters, .lookup, .driver-form { grid-template-columns: 1fr; }
+  .driver-roster-row { grid-template-columns: 1fr; }
+  .assign-pop { right: 12px; left: 12px; width: auto; bottom: 12px; }
   .topbar, .tabs { padding-left: 12px; padding-right: 12px; }
   .layout { padding-left: 12px; padding-right: 44px; }
   .agent-tab.open { right: 0; }

@@ -5,9 +5,11 @@ Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and 
 - Live public load scouting from Trulos, TQL guest search, 123Loadboard previews, and DAT One when `DAT_API_KEY` or `DAT_CLIENT_ID` + `DAT_CLIENT_SECRET` are set in App Secrets
 - Cross-platform duplicate merge across those boards, keeping the richest record and listing every source on `seenOn` / `alsoOn`
 - Dispatcher cargo column shows Full or Partial only when the board provides it, otherwise Not listed, plus any posted weight, length, and commodity notes
+- Pickup date filter keeps only loads on or after the selected date, including year-less board dates resolved against the current year
 - AI Agent chat and voice live in a right-edge drawer that stays collapsed until opened
 - FMCSA SAFER carrier lookup by USDOT or MC
 - ELD connector for Motive, Samsara, Geotab, or Omnitracs. Live vehicle locations are used only after Test Connection succeeds; otherwise telemetry stays labeled ELD: Simulated. API secrets stay in App Secrets.
+- Dispatcher Manage Drivers roster adds, removes, and updates driver status and insurance. Safety, Driver, and load assignment read the same saved roster.
 - Live National Weather Service alerts along each corridor
 - Persistent load assignment and driver milestones
 - Heuristic AI operations agent with optional LLM synthesis when `XAI_API_KEY` is set

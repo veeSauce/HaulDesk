@@ -1,4 +1,5 @@
 import { cleanCargoNote, lengthFromFeet } from "@/lib/cargo";
+import { normalizePickupDate } from "@/lib/pickup";
 import { money, num, titleCase } from "@/lib/score";
 
 export type DatRawLoad = {
@@ -222,13 +223,14 @@ export function normalizeDatMatch(raw: unknown): DatRawLoad | null {
   );
   const id = String(asset.id ?? asset.matchId ?? row.id ?? row.matchId ?? `${origin.city}-${dest.city}-${postedRate ?? "na"}`);
   const poster = asRecord(asset.posterInfo ?? asset.poster ?? row.posterInfo);
-  const pickup = String(
+  const pickupRaw = String(
     asset.pickupDate ??
       asRecord(asset.availability).earliestWhen ??
       asset.servicedWhen ??
       row.postedWhen ??
       "",
-  ).slice(0, 10);
+  );
+  const pickup = normalizePickupDate(pickupRaw) ?? pickupRaw.slice(0, 10);
   const sizeRaw = asset.fullPartial ?? asset.loadSize ?? row.fullPartial ?? asset.mode ?? row.mode ?? "";
   const length = lengthFromFeet(
     asset.lengthFeet ?? asset.lengthFt ?? asset.length ?? row.lengthFeet ?? row.length,

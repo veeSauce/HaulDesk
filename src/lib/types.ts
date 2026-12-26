@@ -63,6 +63,7 @@ export type ScoutResult = {
   maxDeadhead: number;
   pickupDate?: string;
   cargoSchema?: number;
+  pickupSchema?: number;
   truck: { lat: number; lon: number } | null;
   sources: SourceStatus[];
   loads: LoadRecord[];
@@ -130,6 +131,8 @@ export type Corridor = {
   cruiseMph: number;
 };
 
+export type InsuranceStatus = "active" | "expiring_soon" | "expired" | "pending";
+
 export type DriverRecord = {
   id: string;
   name: string;
@@ -143,6 +146,13 @@ export type DriverRecord = {
   hosDutyRemainingMin: number;
   corridorId: string;
   dutyStatus: string;
+  insuranceStatus: InsuranceStatus;
+  insuranceCompany: string;
+  insuranceAgentName: string;
+  insuranceAgentPhone: string;
+  insuranceAgentEmail: string;
+  insurancePolicyNumber: string;
+  insuranceExpires: string | null;
 };
 
 export type AssignmentRecord = {

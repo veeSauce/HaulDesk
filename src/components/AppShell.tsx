@@ -9,7 +9,9 @@ import {
   transcribeWithBackend,
   type SpeechHandle,
 } from "@/lib/voice";
+import { DriversPanel } from "@/components/DriversPanel";
 import { cargoDetailLines, formatLoadSize } from "@/lib/cargo";
+import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
 import { filterLoadsByPickupDate, formatPickupDate } from "@/lib/pickup";
 import type {
@@ -156,6 +158,7 @@ export function AppShell() {
   const [eldTesting, setEldTesting] = useState(false);
   const [eldTestNote, setEldTestNote] = useState("");
   const [fleetLabel, setFleetLabel] = useState("ELD: Simulated. Markers follow interstate coordinates and are not a connected truck GPS account.");
+  const [driversOpen, setDriversOpen] = useState(false);
   const [listening, setListening] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
@@ -306,7 +309,7 @@ export function AppShell() {
   }, [chat, agentBusy, agentOpen]);
 
   const destinationView = useMemo(
-    () => applyDestinationPreference(filterLoadsByPickupDate(scout?.loads ?? [], pickupDate), scout?.truck ?? null, preferredDest),
+    () => applyDestinationPreference(filterLoadsByPickupDate(scout?.loads ?? [], pickupDate, scout?.fetchedAt), scout?.truck ?? null, preferredDest),
     [scout, preferredDest, pickupDate],
   );
 
@@ -332,7 +335,7 @@ export function AppShell() {
   const topPicks = (preferredDest.trim() && !destinationView.error) || pickupDate
     ? loads.filter((l) => l.postedRate).slice(0, 5)
     : scout?.topPicks?.length
-      ? filterLoadsByPickupDate(scout.topPicks, pickupDate).slice(0, 5)
+      ? filterLoadsByPickupDate(scout.topPicks, pickupDate, scout.fetchedAt).slice(0, 5)
       : (scout?.loads ?? []).filter((l) => l.postedRate).slice(0, 5);
   const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
   const datPill = datHeaderState(datConnector, datScoutBadge);
@@ -349,6 +352,13 @@ export function AppShell() {
       return;
     }
     setCarrier(data);
+  }
+
+  function openAssign(loadId: string) {
+    const roster = fleet.filter((item) => !item.id.startsWith("eld-"));
+    const preferred = roster.find((item) => item.dutyStatus === "available") ?? roster[0];
+    if (preferred) setAssignDriver(preferred.id);
+    setAssignLoadId(loadId);
   }
 
   async function assignSelected() {
@@ -568,6 +578,17 @@ export function AppShell() {
 
           {tab === "dispatcher" && (
             <>
+              <section className="panel">
+                <div className="row">
+                  <div className="grow">
+                    <h2 style={{ margin: 0 }}>Fleet roster</h2>
+                    <p className="muted small" style={{ margin: "4px 0 0" }}>
+                      {fleet.filter((item) => !item.id.startsWith("eld-")).length} drivers · included in Base Operations
+                    </p>
+                  </div>
+                  <button type="button" className="primary" onClick={() => setDriversOpen(true)}>Manage Drivers</button>
+                </div>
+              </section>
               <section className="panel stack">
                 <div className="row">
                   <div className="grow">
@@ -591,7 +612,7 @@ export function AppShell() {
                       <input
                         value={preferredDest}
                         onChange={(e) => setPreferredDest(e.target.value)}
-                        placeholder="Any destination (e.g. San Francisco, CA)"
+                        placeholder="Any destination"
                       />
                       {preferredDest ? (
                         <button type="button" className="ghost clear-btn" onClick={() => setPreferredDest("")}>Clear</button>
@@ -681,14 +702,14 @@ export function AppShell() {
                       <span className="pick-rank">#{index + 1}</span>
                       <div className="pick-main">
                         <strong>{load.originCity}, {load.originState} → {load.destCity}, {load.destState}</strong>
-                        <span className="small muted">Pickup {formatPickupDate(load.pickupDate)}</span>
+                        <span className="small muted">Pickup {formatPickupDate(load.pickupDate, scout?.fetchedAt)}</span>
                         {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
                       </div>
                       <b className="pick-price">{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
                       <span className="pick-miles">{mileageBreakdown(load)}</span>
                       <span className="small muted pick-broker">{load.broker}</span>
                       <span className="pick-score">Score {load.qualityScore}</span>
-                      <button className="ghost" onClick={() => setAssignLoadId(load.id)}>Assign</button>
+                      <button className="ghost" onClick={() => openAssign(load.id)}>Assign</button>
                     </div>
                   ))}
                   {!topPicks.length ? <p className="muted">Scout live loads to score top picks.</p> : null}
@@ -751,7 +772,7 @@ export function AppShell() {
                             {load.originCity}, {load.originState} → {load.destCity}, {load.destState}
                             {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
                           </td>
-                          <td>{formatPickupDate(load.pickupDate)}</td>
+                          <td>{formatPickupDate(load.pickupDate, scout?.fetchedAt)}</td>
                           <td>{load.equipment}</td>
                           <td className="cargo-cell">
                             <strong>{formatLoadSize(load.loadSize)}</strong>
@@ -768,7 +789,7 @@ export function AppShell() {
                             {load.source} <Badge kind={load.sourceKind} />
                             {load.alsoOn?.length ? <span className="also-on">Also on {load.alsoOn.join(", ")}</span> : null}
                           </td>
-                          <td><button className="ghost" onClick={() => setAssignLoadId(load.id)}>Assign</button></td>
+                          <td><button className="ghost" onClick={() => openAssign(load.id)}>Assign</button></td>
                         </tr>
                       ))}
                     </tbody>
@@ -800,6 +821,12 @@ export function AppShell() {
                     >
                       <div>
                         <strong>{item.name}</strong> · {item.truckNumber} · {item.corridor.highways}
+                        <div className="small muted">{dutyLabel(item.dutyStatus)} · {item.equipment}</div>
+                        <div className="row" style={{ marginTop: 4 }}>
+                          <span className={`badge insurance ${item.insuranceStatus === "active" ? "ok" : item.insuranceStatus === "expiring_soon" ? "warning" : item.insuranceStatus === "expired" ? "critical" : "pending"}`}>
+                            {insuranceLabel(item.insuranceStatus)}
+                          </span>
+                        </div>
                         <div className="small muted">
                           {item.position.lat.toFixed(3)}, {item.position.lon.toFixed(3)} · {item.position.speedMph} mph · HOS {Math.floor(item.hosDriveRemainingMinLive / 60)}h {item.hosDriveRemainingMinLive % 60}m
                         </div>
@@ -845,6 +872,17 @@ export function AppShell() {
               {driver ? (
                 <>
                   <div className="banner">{driver.telemetryLabel}</div>
+                  <p className="small muted" style={{ margin: 0 }}>
+                    {dutyLabel(driver.dutyStatus)} · {driver.equipment} · {driver.homeBase} · {driver.phone || "No phone"}
+                  </p>
+                  <div className="row">
+                    <span className={`badge insurance ${driver.insuranceStatus === "active" ? "ok" : driver.insuranceStatus === "expiring_soon" ? "warning" : driver.insuranceStatus === "expired" ? "critical" : "pending"}`}>
+                      Insurance {insuranceLabel(driver.insuranceStatus)}
+                    </span>
+                    <span className="small muted">
+                      {driver.insuranceCompany || "No insurance company"} · {driver.insurancePolicyNumber || "No policy"} · {driver.insuranceExpires || "No expiration"}
+                    </span>
+                  </div>
                   <div className="kpis">
                     <div className="kpi"><b>{driver.etaStatus}</b><span>Live ETA status</span></div>
                     <div className="kpi"><b>{driver.remainingMiles ?? "—"}</b><span>Miles remaining</span></div>
@@ -1121,12 +1159,16 @@ export function AppShell() {
         </div>
       ) : null}
 
+      {driversOpen ? (
+        <DriversPanel fleet={fleet} onClose={() => setDriversOpen(false)} onChanged={loadFleet} />
+      ) : null}
+
       {assignLoadId ? (
-        <div className="panel" style={{ position: "fixed", right: 24, bottom: 24, width: 320, zIndex: 40 }}>
+        <div className="panel assign-pop">
           <strong>Assign load</strong>
           <p className="small muted">Persists to Safety and Driver tabs.</p>
           <select value={assignDriver} onChange={(e) => setAssignDriver(e.target.value)}>
-            {fleet.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.dutyStatus}</option>)}
+            {fleet.filter((item) => !item.id.startsWith("eld-")).map((item) => <option key={item.id} value={item.id}>{item.name} · {dutyLabel(item.dutyStatus)}</option>)}
           </select>
           <div className="row" style={{ marginTop: 10 }}>
             <button className="primary" onClick={assignSelected}>Confirm assign</button>

@@ -4,7 +4,7 @@ import { datConnectorStatus, fetchDatLoads } from "@/lib/dat";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
-import { filterLoadsByPickupDate } from "@/lib/pickup";
+import { filterLoadsByPickupDate, normalizePickupDate } from "@/lib/pickup";
 import { BROWSER_UA, publicFetch } from "@/lib/http";
 import { equipGroup, equipMatch, money, num, scoreLoad, titleCase } from "@/lib/score";
 import type { LoadRecord, ScoutResult, SourceKind, SourceStatus } from "@/lib/types";
@@ -48,11 +48,8 @@ function splitCityState(value: string): { city: string; state: string } {
 }
 
 function parsePickup(value: string): string {
-  const iso = value.match(/(\d{4}-\d{2}-\d{2})/);
-  if (iso) return iso[1];
-  const us = value.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (us) return `${us[3]}-${us[1].padStart(2, "0")}-${us[2].padStart(2, "0")}`;
-  return value.replace(/^Pickup\s*/i, "").trim();
+  const cleaned = value.replace(/^Pickup\s*/i, "").trim();
+  return normalizePickupDate(cleaned) ?? cleaned;
 }
 
 async function fetchTrulos(state: string): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
@@ -517,7 +514,7 @@ export async function scoutLoads(options: {
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
   const origin = `${parsed.city}, ${parsed.state}`;
   const pickupDate = options.pickupDate && /^\d{4}-\d{2}-\d{2}$/.test(options.pickupDate) ? options.pickupDate : "";
-  const key = `v5|${origin}|${options.equipment}|${options.targetRpm}|${options.maxDeadhead}|${pickupDate}`;
+  const key = `v6|${origin}|${options.equipment}|${options.targetRpm}|${options.maxDeadhead}|${pickupDate}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
@@ -536,6 +533,7 @@ export async function scoutLoads(options: {
       Array.isArray(cached.topPicks) &&
       cached.sources.some((source) => source.id === "dat") &&
       cached.cargoSchema === 1 &&
+      cached.pickupSchema === 1 &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
     ) {
       memory.scoutMemo = { key, at: Date.now(), result: cached };
@@ -566,7 +564,23 @@ export async function scoutLoads(options: {
         return scoreLoad(load, options.targetRpm, options.maxDeadhead);
       })
       .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
-    const dated = filterLoadsByPickupDate(loads, pickupDate);
+    const dated = filterLoadsByPickupDate(loads, pickupDate, new Date());
+    const sources = pickupDate
+      ? fallback.statuses.map((status) => {
+          const matched = dated.filter((load) => {
+            const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
+            return names.some((name) => sourceMatch(name, status.id));
+          });
+          return {
+            ...status,
+            loads: matched.length,
+            withRate: matched.filter((load) => load.postedRate).length,
+            note: status.ok
+              ? `${status.note} Pickup filter kept ${matched.length} load${matched.length === 1 ? "" : "s"} on or after ${pickupDate}.`
+              : status.note,
+          };
+        })
+      : fallback.statuses;
     const rated = dated.filter((l) => l.postedRate);
     const topPicks = rated.slice(0, 5);
     const result: ScoutResult = {
@@ -577,8 +591,9 @@ export async function scoutLoads(options: {
       maxDeadhead: options.maxDeadhead,
       pickupDate,
       cargoSchema: 1,
+      pickupSchema: 1,
       truck,
-      sources: fallback.statuses,
+      sources,
       loads: dated,
       topPicks,
       summary: {
@@ -591,7 +606,9 @@ export async function scoutLoads(options: {
           return best == null ? load.allInRpm : Math.max(best, load.allInRpm);
         }, null),
         targetMatches: dated.filter((l) => l.equipmentMatch >= 0.9).length,
-        duplicatesMerged: merged.duplicatesMerged,
+        duplicatesMerged: pickupDate
+          ? dated.filter((load) => (load.alsoOn?.length ?? 0) > 0).length
+          : merged.duplicatesMerged,
       },
     };
     await writeCache(result).catch(() => undefined);
