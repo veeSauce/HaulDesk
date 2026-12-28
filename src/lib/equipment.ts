@@ -156,39 +156,10 @@ export function classEffectiveMaxLbs(code: EquipmentClassCode, cap: WeightCap | 
   return effective;
 }
 
-export function selectionEffectiveMaxLbs(codes: EquipmentClassCode[], cap: WeightCap | null | undefined): number {
-  const selected = codes.length ? codes : (["V"] as EquipmentClassCode[]);
-  return Math.max(...selected.map((code) => classEffectiveMaxLbs(code, cap)));
-}
-
-export function equipmentButtonLabel(codes: EquipmentClassCode[], cap: WeightCap | null | undefined = EMPTY_WEIGHT_CAP): string {
-  const base = !codes.length || codes.length === EQUIPMENT_CLASSES.length
-    ? "All Equipment"
-    : codes.length === 1
-      ? `${CLASS_BY_CODE[codes[0]].code} · ${CLASS_BY_CODE[codes[0]].label}`
-      : `${codes.join(", ")} (${codes.length} selected)`;
-  if (!weightCapIsCustom(cap)) return base;
-  return `${base} (≤ ${selectionEffectiveMaxLbs(codes, cap).toLocaleString("en-US")} lbs)`;
-}
-
-export function equipmentCapacitySummary(codes: EquipmentClassCode[], cap: WeightCap | null | undefined = EMPTY_WEIGHT_CAP): string {
-  const selected = (codes.length ? codes : (["V"] as EquipmentClassCode[])).map((code) => CLASS_BY_CODE[code]);
-  const legal = selected.length === 1
-    ? `${selected[0].code} max ${selected[0].maxWeightLbs.toLocaleString("en-US")} lbs`
-    : (() => {
-        const weights = selected.map((item) => item.maxWeightLbs);
-        const min = Math.min(...weights);
-        const max = Math.max(...weights);
-        return min === max
-          ? `Selected max ${min.toLocaleString("en-US")} lbs`
-          : `Selected max ${min.toLocaleString("en-US")}–${max.toLocaleString("en-US")} lbs`;
-      })();
-  if (!weightCapIsCustom(cap)) return legal;
-  const active = selectionEffectiveMaxLbs(codes, cap);
-  const defaultLabel = selected.length === 1
-    ? `Default: ${selected[0].maxWeightLbs.toLocaleString("en-US")} lbs`
-    : `Default: ${legalMaxForSelection(codes).toLocaleString("en-US")} lbs`;
-  return `${defaultLabel} · Active cap: ${active.toLocaleString("en-US")} lbs`;
+export function equipmentButtonLabel(codes: EquipmentClassCode[]): string {
+  if (!codes.length || codes.length === EQUIPMENT_CLASSES.length) return "All Equipment";
+  if (codes.length === 1) return `${CLASS_BY_CODE[codes[0]].code} · ${CLASS_BY_CODE[codes[0]].label}`;
+  return `${codes.join(", ")} (${codes.length} selected)`;
 }
 
 function classesForType(code: string): EquipmentClassCode[] {

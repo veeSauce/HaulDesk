@@ -543,7 +543,7 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
   }
   if (!connector.configured && !session.connected) {
     if (session.phase === "idle") {
-      status.note = "DAT One is not connected. Sign in from Connect DAT One, or add DAT API credentials in App Secrets.";
+      status.note = "DAT One is not connected. Sign in from Load Boards, or add DAT API credentials in App Secrets.";
     }
     return { loads, status };
   }

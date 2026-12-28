@@ -5,7 +5,6 @@ import {
   EMPTY_WEIGHT_CAP,
   EQUIPMENT_CLASSES,
   equipmentButtonLabel,
-  equipmentCapacitySummary,
   type EquipmentClassCode,
   type EquipmentMode,
 } from "@/lib/equipment";
@@ -36,8 +35,7 @@ export function EquipmentPicker({
   return (
     <div className="equip-picker">
       <button type="button" className="equip-trigger" onClick={() => setOpen(true)}>
-        <span>{equipmentButtonLabel(codes, EMPTY_WEIGHT_CAP)}</span>
-        <span className="equip-capacity">{equipmentCapacitySummary(codes, EMPTY_WEIGHT_CAP)}</span>
+        <span>{equipmentButtonLabel(codes)}</span>
       </button>
       {open ? (
         <div className="modal-backdrop" onClick={() => setOpen(false)}>
@@ -72,12 +70,10 @@ export function EquipmentPicker({
                   />
                   <span className="equip-code">{item.code}</span>
                   <span className="equip-name">{item.label}</span>
-                  <span className="equip-max">Max {item.maxWeightLbs.toLocaleString("en-US")} lbs</span>
                   <span className="equip-info" title={item.subtypes} aria-label={`${item.label} subtypes`}>i</span>
                 </label>
               ))}
             </div>
-            <p className="small muted">Weight lbs on the search bar is the only load-weight cap. Empty keeps each class legal max.</p>
             <div className="row equip-actions">
               <button
                 type="button"

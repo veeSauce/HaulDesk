@@ -10,8 +10,10 @@ import {
   type SpeechHandle,
 } from "@/lib/voice";
 import { DriversPanel } from "@/components/DriversPanel";
+import { BoardConnectModal } from "@/components/BoardConnectModal";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { EquipmentPicker } from "@/components/EquipmentPicker";
+import { LoadBoardsMenu } from "@/components/LoadBoardsMenu";
 import { PickEmailModal } from "@/components/PickEmailModal";
 import { PickLifecycleButton } from "@/components/PickLifecycleButton";
 import { SentEmailModal } from "@/components/SentEmailModal";
@@ -33,6 +35,7 @@ import {
 } from "@/lib/equipment";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
+import type { LoadBoard } from "@/lib/load-boards";
 import { formatPickupDate, formatUsDate, todayIsoDate } from "@/lib/pickup";
 import { applyScoutSearchFilters, parseLoadType } from "@/lib/search-filters";
 import type {
@@ -217,6 +220,8 @@ export function AppShell() {
   const [datPassword, setDatPassword] = useState("");
   const [datCode, setDatCode] = useState("");
   const [datToast, setDatToast] = useState("");
+  const [boardNotes, setBoardNotes] = useState<Record<string, string>>({});
+  const [connectBoard, setConnectBoard] = useState<LoadBoard | null>(null);
   const datPhaseRef = useRef<string>("idle");
   const datTwoFactorOpened = useRef(false);
   const [eldOpen, setEldOpen] = useState(false);
@@ -491,6 +496,16 @@ export function AppShell() {
     loadDatConnector();
     loadDatSync();
     loadPicks();
+    fetch("/api/boards/status")
+      .then((res) => res.json())
+      .then((data: { boards?: Array<{ id: string; note?: string }> }) => {
+        const notes: Record<string, string> = {};
+        for (const board of data.boards ?? []) {
+          if (board.note) notes[board.id] = board.note;
+        }
+        setBoardNotes(notes);
+      })
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -826,15 +841,28 @@ export function AppShell() {
             {eldConnector?.badge || "ELD: Simulated"}
           </button>
           <span className="badge live">NWS live</span>
-          <button
-            type="button"
-            className={`dat-pill ${datPill.tone}`}
-            onClick={() => setDatOpen(true)}
-            title={datSync?.note || "Open DAT One connection setup"}
-          >
-            {datPill.spinning ? <DatGear /> : null}
-            {datPill.label}
-          </button>
+          <LoadBoardsMenu
+            sources={scout?.sources ?? []}
+            datLive={datPill.tone === "connected"}
+            datNote={datSync?.note || datConnector?.note || "DAT One is not connected."}
+            boardNotes={boardNotes}
+            onDat={() => setDatOpen(true)}
+            onBoard={(board) => setConnectBoard(board)}
+            onDisconnectDat={() => disconnectDat().catch(() => undefined)}
+            onDisconnectBoard={(id) => {
+              fetch("/api/boards/disconnect", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id }),
+              })
+                .then((res) => res.json())
+                .then((data: { status?: { note?: string } }) => {
+                  setBoardNotes((current) => ({ ...current, [id]: data.status?.note || "Disconnected." }));
+                })
+                .catch(() => undefined);
+            }}
+          />
+          {datPill.spinning ? <span className="dat-pill busy"><DatGear />{datPill.label}</span> : null}
           <span className="header-updated">Last updated {fmtTime(scout?.fetchedAt)}</span>
           <button className="ghost plan-badge" onClick={() => setBillingOpen(true)}>
             {billing?.voiceEnabled ? "Base + Voice AI" : "Base Operations"}
@@ -1030,18 +1058,6 @@ export function AppShell() {
                 <p className="small muted" style={{ margin: 0 }}>
                   {scout?.summary.duplicatesMerged ?? 0} cross-platform duplicates merged
                 </p>
-                <div className="sources">
-                  {(scout?.sources ?? []).filter((source) => source.id !== "dat").map((source) => (
-                    <div className="source" key={source.id}>
-                      <div className="row">
-                        <strong>{source.board}</strong>
-                        <Badge kind={source.kind} />
-                      </div>
-                      <p className="small muted">{source.loads} loads · {source.withRate} with rate</p>
-                      <p className="small muted">{source.note}</p>
-                    </div>
-                  ))}
-                </div>
               </section>
 
               <section className="panel stack assigned-accordion">
@@ -1517,6 +1533,15 @@ export function AppShell() {
       ) : null}
 
       {datToast ? <div className="dat-toast" role="status">{datToast}</div> : null}
+
+      {connectBoard ? (
+        <BoardConnectModal
+          board={connectBoard}
+          note={boardNotes[connectBoard.id] || ""}
+          onClose={() => setConnectBoard(null)}
+          onStatus={(note) => setBoardNotes((current) => ({ ...current, [connectBoard.id]: note }))}
+        />
+      ) : null}
 
       {datOpen ? (
         <div className="modal-backdrop" onClick={() => setDatOpen(false)}>
