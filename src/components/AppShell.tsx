@@ -10,6 +10,7 @@ import {
   type SpeechHandle,
 } from "@/lib/voice";
 import { DriversPanel } from "@/components/DriversPanel";
+import { DateRangePicker } from "@/components/DateRangePicker";
 import { EquipmentPicker } from "@/components/EquipmentPicker";
 import { PickEmailModal } from "@/components/PickEmailModal";
 import { PickLifecycleButton } from "@/components/PickLifecycleButton";
@@ -32,7 +33,7 @@ import {
 } from "@/lib/equipment";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
-import { formatPickupDate, todayIsoDate } from "@/lib/pickup";
+import { formatPickupDate, formatUsDate, todayIsoDate } from "@/lib/pickup";
 import { applyScoutSearchFilters, parseLoadType } from "@/lib/search-filters";
 import type {
   CarrierRecord,
@@ -190,7 +191,6 @@ export function AppShell() {
   const [filterRpm, setFilterRpm] = useState("");
   const [filterDh, setFilterDh] = useState("");
   const [filterSource, setFilterSource] = useState("all");
-  const [search, setSearch] = useState("");
   const [carrierQ, setCarrierQ] = useState("44110");
   const [carrierType, setCarrierType] = useState<"usdot" | "mc">("usdot");
   const [carrier, setCarrier] = useState<CarrierRecord | null>(null);
@@ -587,13 +587,9 @@ export function AppShell() {
         const boards = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
         if (!boards.includes(filterSource)) return false;
       }
-      if (search) {
-        const blob = `${load.originCity} ${load.destCity} ${load.broker} ${load.equipment} ${load.source} ${(load.seenOn ?? []).join(" ")}`.toLowerCase();
-        if (!blob.includes(search.toLowerCase())) return false;
-      }
       return true;
     });
-  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search, equipmentCodes, equipmentMode, weightCap]);
+  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, equipmentCodes, equipmentMode, weightCap]);
 
   const topPicks = ((preferredDest.trim() && !destinationView.error) || dateStart || dateEnd
     ? loads.filter((l) => l.postedRate)
@@ -973,11 +969,14 @@ export function AppShell() {
                   </label>
                   <label className="field date-range">
                     <span>Date Range*</span>
-                    <span className="date-range-inputs">
-                      <input type="date" value={dateStart} onChange={(e) => setDateStart(e.target.value)} />
-                      <span className="muted">–</span>
-                      <input type="date" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)} />
-                    </span>
+                    <DateRangePicker
+                      start={dateStart}
+                      end={dateEnd}
+                      onChange={(nextStart, nextEnd) => {
+                        setDateStart(nextStart);
+                        setDateEnd(nextEnd);
+                      }}
+                    />
                   </label>
                 </div>
                 <div className="dat-secondary">
@@ -1001,10 +1000,6 @@ export function AppShell() {
                     <input value={targetRpm} onChange={(e) => setTargetRpm(e.target.value)} placeholder="2.25" />
                   </label>
                   <label className="field compact-field">
-                    <span>Search</span>
-                    <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search loads" />
-                  </label>
-                  <label className="field compact-field">
                     <span>Source</span>
                     <select value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
                       <option value="all">All sources</option>
@@ -1023,7 +1018,7 @@ export function AppShell() {
                 ) : null}
                 {dateStart || dateEnd ? (
                   <p className="small muted" style={{ margin: 0 }}>
-                    Showing loads with pickup from {dateStart || "any"} to {dateEnd || "any"}.
+                    Showing loads with pickup from {dateStart ? formatUsDate(dateStart) : "any"} to {dateEnd ? formatUsDate(dateEnd) : "any"}.
                   </p>
                 ) : null}
                 <div className="kpis">

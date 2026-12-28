@@ -220,18 +220,72 @@ a { color: var(--amber-2); }
 .dat-search-bar .dest-field { flex: 1 1 132px; min-width: 120px; }
 .dat-search-bar .dh-field { flex: 0 0 64px; min-width: 58px; }
 .dat-search-bar .equip-field { flex: 1 1 148px; min-width: 132px; }
-.dat-search-bar .date-range { flex: 1 1 268px; min-width: 252px; max-width: 320px; }
-.date-range-inputs {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: 4px;
-  align-items: center;
-}
-.date-range-inputs input {
-  min-width: 0;
+.dat-search-bar .date-range { flex: 1 1 220px; min-width: 208px; max-width: 280px; }
+.date-range-picker { position: relative; }
+.date-range-trigger {
   width: 100%;
-  padding: 8px 4px;
-  font-size: 0.78rem;
+  min-height: 38px;
+  text-align: left;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+.date-range-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 55;
+  width: 292px;
+  padding: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.date-range-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.date-range-nav .ghost { min-width: 36px; padding: 6px 10px; }
+.date-range-weekdays,
+.date-range-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+.date-range-weekdays {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-align: center;
+}
+.date-range-day {
+  min-height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 0;
+}
+.date-range-day.outside { color: var(--muted); opacity: 0.7; }
+.date-range-day.today { box-shadow: inset 0 0 0 1px var(--line); }
+.date-range-day.in-range { background: color-mix(in srgb, var(--amber) 18%, var(--bg-soft)); }
+.date-range-day.edge {
+  background: var(--amber);
+  color: #1a1304;
+  font-weight: 700;
+}
+.date-range-hint { margin: 8px 0 0; }
+.date-range-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
 }
 .dat-search-bar .clear-btn { padding: 8px 6px; font-size: 0.75rem; }
 .dat-swap {
@@ -724,9 +778,14 @@ button:disabled {
   .dat-search-bar .field, .dat-search-bar .date-range, .dat-search-bar .equip-field, .dat-search-bar .dh-field, .dat-search-bar .dest-field { flex: 1 1 100%; min-width: 0; max-width: none; }
   .dat-swap { width: 100%; }
   .dat-secondary .compact-field { flex: 1 1 100%; min-width: 0; }
-  .date-range-inputs { grid-template-columns: 1fr; }
-  .date-range-inputs .muted { display: none; }
-  .date-range-inputs input { min-width: 0; width: 100%; }
+  .date-range-popover {
+    position: fixed;
+    left: 12px;
+    right: 64px;
+    top: auto;
+    bottom: 16px;
+    width: auto;
+  }
   .hauldesk-score-filter { border-left: 0; padding-left: 0; }
   .driver-roster-row, .assigned-row { grid-template-columns: 1fr; }
   .assign-pop { right: 12px; left: 12px; width: auto; bottom: 12px; }
