@@ -21,7 +21,9 @@ import {
   compactWeightLabel,
   formatWeightCapacity,
   loadPassesEquipmentFilter,
+  normalizeWeightCap,
   parseEquipmentSelection,
+  parseMaxWeightLbs,
   serializeClassCaps,
   serializeEquipmentSelection,
   type EquipmentClassCode,
@@ -30,7 +32,8 @@ import {
 } from "@/lib/equipment";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
-import { filterLoadsByPickupDate, formatPickupDate } from "@/lib/pickup";
+import { formatPickupDate, todayIsoDate } from "@/lib/pickup";
+import { applyScoutSearchFilters, parseLoadType } from "@/lib/search-filters";
 import type {
   CarrierRecord,
   DriverMilestone,
@@ -65,12 +68,18 @@ function fmtTotalPrice(value: number) {
   return `$${rounded.toLocaleString("en-US", { maximumFractionDigits: rounded % 1 ? 2 : 0 })} total`;
 }
 
-function mileageBreakdown(load: LoadRecord) {
+function mileageBreakdown(load: LoadRecord, includeDeadhead: boolean) {
   const loaded = load.loadedMiles;
   const deadhead = load.deadheadMiles;
-  const total = loaded != null && deadhead != null ? loaded + deadhead : loaded;
-  const rpm = load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}/mi all-in` : "all-in rate unavailable";
-  return `${loaded ?? "—"} loaded mi + ${deadhead ?? "—"} DH mi = ${total ?? "—"} mi · ${rpm}`;
+  const total = includeDeadhead
+    ? loaded != null && deadhead != null ? loaded + deadhead : loaded
+    : loaded;
+  const rpm = load.allInRpm != null
+    ? `$${load.allInRpm.toFixed(2)}/mi ${includeDeadhead ? "all-in" : "loaded"}`
+    : "rate per mile unavailable";
+  return includeDeadhead
+    ? `${loaded ?? "—"} loaded mi + ${deadhead ?? "—"} DH mi = ${total ?? "—"} mi · ${rpm}`
+    : `${loaded ?? "—"} loaded mi · ${rpm}`;
 }
 
 function Badge({ kind }: { kind: string }) {
@@ -158,14 +167,21 @@ export function AppShell() {
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [origin, setOrigin] = useState("Chicago, IL");
   const [preferredDest, setPreferredDest] = useState("");
-  const [pickupDate, setPickupDate] = useState("");
+  const [dateStart, setDateStart] = useState(todayIsoDate);
+  const [dateEnd, setDateEnd] = useState(todayIsoDate);
   const [equipmentCodes, setEquipmentCodes] = useState<EquipmentClassCode[]>(["V"]);
   const [equipmentMode, setEquipmentMode] = useState<EquipmentMode>("all");
+  const [weightLbs, setWeightLbs] = useState("");
   const [weightCap, setWeightCap] = useState<WeightCap>(EMPTY_WEIGHT_CAP);
   const [assignedOpen, setAssignedOpen] = useState(false);
   const equipment = serializeEquipmentSelection(equipmentCodes);
   const [targetRpm, setTargetRpm] = useState("2.25");
-  const [maxDeadhead, setMaxDeadhead] = useState("100");
+  const [maxDeadhead, setMaxDeadhead] = useState("150");
+  const [destDeadhead, setDestDeadhead] = useState("150");
+  const [loadType, setLoadType] = useState<"both" | "full" | "partial">("both");
+  const [lengthFt, setLengthFt] = useState("");
+  const [includeDeadhead, setIncludeDeadhead] = useState(true);
+  const [searchBackHours, setSearchBackHours] = useState("24");
   const [scout, setScout] = useState<ScoutResult | null>(null);
   const [scouting, setScouting] = useState(false);
   const [error, setError] = useState("");
@@ -243,19 +259,28 @@ export function AppShell() {
     }
   }, []);
 
-  const loadScout = useCallback(async (refresh: boolean) => {
+  const loadScout = useCallback(async (refresh: boolean, queryDat = false) => {
     setScouting(true);
     setError("");
     try {
       const params = new URLSearchParams({
         origin,
+        destination: preferredDest,
         equipment,
         equipmentMode,
         targetRpm,
         maxDeadhead,
-        pickupDate,
+        destDeadhead,
+        pickupDate: dateStart,
+        dateStart,
+        dateEnd,
+        loadType,
+        includeDeadhead: includeDeadhead ? "1" : "0",
+        searchBackHours,
         refresh: refresh ? "1" : "0",
+        queryDat: queryDat ? "1" : "0",
       });
+      if (lengthFt) params.set("lengthFt", lengthFt);
       if (weightCap.overallLbs != null) params.set("maxWeightLbs", String(weightCap.overallLbs));
       const classCaps = serializeClassCaps(weightCap.byClass);
       if (classCaps) params.set("classCaps", classCaps);
@@ -269,7 +294,7 @@ export function AppShell() {
     } finally {
       setScouting(false);
     }
-  }, [origin, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, pickupDate, loadDatConnector]);
+  }, [origin, preferredDest, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, destDeadhead, dateStart, dateEnd, loadType, lengthFt, includeDeadhead, searchBackHours, loadDatConnector]);
 
   const loadFleet = useCallback(async () => {
     const res = await fetch("/api/fleet");
@@ -383,17 +408,37 @@ export function AppShell() {
 
   const refreshLoads = useCallback(async () => {
     if (datSync?.connected) {
-      const res = await fetch("/api/dat/refresh", { method: "POST" });
+      const res = await fetch("/api/dat/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin,
+          destination: preferredDest,
+          equipment,
+          equipmentMode,
+          maxWeightLbs: weightCap.overallLbs,
+          pickupDate: dateStart,
+          dateStart,
+          dateEnd,
+          maxDeadhead: Number(maxDeadhead),
+          destDeadhead: Number(destDeadhead),
+          loadType,
+          lengthFt,
+          includeDeadhead,
+          searchBackHours,
+          minRatePerMile: Number(targetRpm),
+        }),
+      });
       const data = await res.json();
       if (res.ok && data.status) setDatSync(data.status);
-      for (let i = 0; i < 20; i += 1) {
+      for (let i = 0; i < 60; i += 1) {
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
         const status = await loadDatSync();
         if (!status?.busy) break;
       }
     }
-    await loadScout(true);
-  }, [datSync?.connected, loadDatSync, loadScout]);
+    await loadScout(true, true);
+  }, [datSync?.connected, loadDatSync, loadScout, origin, preferredDest, equipment, equipmentMode, weightCap, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -451,9 +496,9 @@ export function AppShell() {
 
   useEffect(() => {
     loadScout(true);
-    // Re-query boards when pickup date or equipment selection changes.
+    // Re-query public boards when DAT-aligned search fields change. DAT One itself is queried only on Scout Live Loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickupDate, equipment, equipmentMode, weightCap]);
+  }, [dateStart, dateEnd, equipment, equipmentMode, weightCap, includeDeadhead]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -486,9 +531,8 @@ export function AppShell() {
     const previous = datPhaseRef.current;
     datPhaseRef.current = phase;
     if (phase === "needs_2fa" && previous !== "needs_2fa") setDatOpen(true);
-    if (phase === "live" && previous !== "live") {
-      setDatToast(`Connected to DAT One — ${datSync?.loadCount ?? 0} loads synced`);
-      loadScout(true).catch(() => undefined);
+    if (phase === "live" && previous !== "live" && previous !== "syncing") {
+      setDatToast("Connected to DAT One. Click Scout Live Loads to search.");
       loadDatConnector().catch(() => undefined);
     }
   }, [datSync, loadScout, loadDatConnector]);
@@ -514,8 +558,21 @@ export function AppShell() {
   }, [chat, agentBusy, agentOpen]);
 
   const destinationView = useMemo(
-    () => applyDestinationPreference(filterLoadsByPickupDate(scout?.loads ?? [], pickupDate, scout?.fetchedAt), scout?.truck ?? null, preferredDest),
-    [scout, preferredDest, pickupDate],
+    () => applyDestinationPreference(
+      applyScoutSearchFilters(scout?.loads ?? [], {
+        dateStart,
+        dateEnd,
+        maxDeadhead: Number(maxDeadhead) || 0,
+        loadType: parseLoadType(loadType),
+        lengthFt: lengthFt ? Number(lengthFt) : null,
+        searchBackHours: Number(searchBackHours) || 24,
+        reference: scout?.fetchedAt,
+      }),
+      scout?.truck ?? null,
+      preferredDest,
+      Number(destDeadhead) || null,
+    ),
+    [scout, preferredDest, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, searchBackHours],
   );
 
   const loads = useMemo(() => {
@@ -538,10 +595,18 @@ export function AppShell() {
     });
   }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search, equipmentCodes, equipmentMode, weightCap]);
 
-  const topPicks = ((preferredDest.trim() && !destinationView.error) || pickupDate
+  const topPicks = ((preferredDest.trim() && !destinationView.error) || dateStart || dateEnd
     ? loads.filter((l) => l.postedRate)
     : scout?.topPicks?.length
-      ? filterLoadsByPickupDate(scout.topPicks, pickupDate, scout.fetchedAt)
+      ? applyScoutSearchFilters(scout.topPicks, {
+          dateStart,
+          dateEnd,
+          maxDeadhead: Number(maxDeadhead) || 0,
+          loadType: parseLoadType(loadType),
+          lengthFt: lengthFt ? Number(lengthFt) : null,
+          searchBackHours: Number(searchBackHours) || 24,
+          reference: scout.fetchedAt,
+        })
       : (scout?.loads ?? []).filter((l) => l.postedRate)
   ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)).slice(0, 5);
   const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
@@ -825,59 +890,121 @@ export function AppShell() {
                     {scouting || datSync?.busy ? "Scouting…" : "Scout Live Loads"}
                   </button>
                 </div>
-                <div className="filters scout-filters">
+                <div className="dat-search-bar">
                   <label className="field">
-                    <span>Origin city</span>
-                    <input value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder="Chicago, IL" />
+                    <span>Origin</span>
+                    <input value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder="Dallas, TX" />
                   </label>
-                  <label className="field">
-                    <span>Preferred destination</span>
+                  <label className="field dh-field">
+                    <span>DH-O</span>
+                    <input inputMode="numeric" value={maxDeadhead} onChange={(e) => setMaxDeadhead(e.target.value)} placeholder="400" />
+                  </label>
+                  <button
+                    type="button"
+                    className="ghost dat-swap"
+                    aria-label="Swap origin and destination"
+                    onClick={() => {
+                      const nextOrigin = preferredDest;
+                      const nextDest = origin;
+                      const nextDhO = destDeadhead;
+                      const nextDhD = maxDeadhead;
+                      setOrigin(nextOrigin);
+                      setPreferredDest(nextDest);
+                      setMaxDeadhead(nextDhO);
+                      setDestDeadhead(nextDhD);
+                    }}
+                  >
+                    ⇄
+                  </button>
+                  <label className="field dest-field">
+                    <span>Destination</span>
                     <span className="clearable">
                       <input
                         value={preferredDest}
                         onChange={(e) => setPreferredDest(e.target.value)}
-                        placeholder="Any destination"
+                        placeholder="Chicago, IL"
                       />
                       {preferredDest ? (
                         <button type="button" className="ghost clear-btn" onClick={() => setPreferredDest("")}>Clear</button>
                       ) : null}
                     </span>
                   </label>
-                  <label className="field">
-                    <span>Equipment</span>
+                  <label className="field dh-field">
+                    <span>DH-D</span>
+                    <input inputMode="numeric" value={destDeadhead} onChange={(e) => setDestDeadhead(e.target.value)} placeholder="400" />
+                  </label>
+                  <label className="field equip-field">
+                    <span>Equipment Type*</span>
                     <EquipmentPicker
                       codes={equipmentCodes}
                       mode={equipmentMode}
-                      cap={weightCap}
-                      onApply={(codes, mode, cap) => {
-                        setEquipmentCodes(parseEquipmentSelection(serializeEquipmentSelection(codes)));
+                      onApply={(codes, mode) => {
+                        const nextCodes = parseEquipmentSelection(serializeEquipmentSelection(codes));
+                        setEquipmentCodes(nextCodes);
                         setEquipmentMode(mode);
-                        setWeightCap(cap);
+                        setWeightCap(normalizeWeightCap({ overallLbs: parseMaxWeightLbs(weightLbs), byClass: {} }, nextCodes));
                       }}
                     />
                   </label>
                   <label className="field">
+                    <span>Load Type</span>
+                    <select value={loadType} onChange={(e) => setLoadType(e.target.value as "both" | "full" | "partial")}>
+                      <option value="both">Full & Partial</option>
+                      <option value="full">Full</option>
+                      <option value="partial">Partial</option>
+                    </select>
+                  </label>
+                  <label className="field dh-field">
+                    <span>Length ft</span>
+                    <input inputMode="numeric" value={lengthFt} onChange={(e) => setLengthFt(e.target.value)} placeholder="26" />
+                  </label>
+                  <label className="field">
+                    <span>Weight lbs</span>
+                    <input
+                      inputMode="numeric"
+                      value={weightLbs}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setWeightLbs(next);
+                        setWeightCap(normalizeWeightCap({ overallLbs: parseMaxWeightLbs(next), byClass: {} }, equipmentCodes));
+                      }}
+                      placeholder="10,000"
+                    />
+                  </label>
+                  <label className="field date-range">
+                    <span>Date Range*</span>
+                    <span className="date-range-inputs">
+                      <input type="date" value={dateStart} onChange={(e) => setDateStart(e.target.value)} />
+                      <span className="muted">–</span>
+                      <input type="date" value={dateEnd} onChange={(e) => setDateEnd(e.target.value)} />
+                    </span>
+                  </label>
+                </div>
+                <div className="dat-secondary">
+                  <label className="toggle-field">
+                    <input type="checkbox" checked={includeDeadhead} onChange={(e) => setIncludeDeadhead(e.target.checked)} />
+                    <span>Include Deadhead</span>
+                  </label>
+                  <label className="field compact-field">
+                    <span>Search Back</span>
+                    <select value={searchBackHours} onChange={(e) => setSearchBackHours(e.target.value)}>
+                      <option value="1">1 HR</option>
+                      <option value="4">4 HRS</option>
+                      <option value="12">12 HRS</option>
+                      <option value="24">24 HRS</option>
+                      <option value="48">48 HRS</option>
+                      <option value="72">72 HRS</option>
+                    </select>
+                  </label>
+                  <label className="field compact-field hauldesk-score-filter">
                     <span>Min $/mi</span>
                     <input value={targetRpm} onChange={(e) => setTargetRpm(e.target.value)} placeholder="2.25" />
                   </label>
-                  <label className="field">
-                    <span>Max deadhead (mi)</span>
-                    <input value={maxDeadhead} onChange={(e) => setMaxDeadhead(e.target.value)} placeholder="100" />
-                  </label>
-                  <label className="field">
-                    <span>Pickup date</span>
-                    <span className="clearable">
-                      <input type="date" value={pickupDate} onChange={(e) => setPickupDate(e.target.value)} />
-                      {pickupDate ? (
-                        <button type="button" className="ghost clear-btn" onClick={() => setPickupDate("")}>Clear</button>
-                      ) : null}
-                    </span>
-                  </label>
-                  <label className="field">
+                  <label className="field compact-field">
                     <span>Search</span>
                     <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search loads" />
                   </label>
-                  <label className="field">
+                  <label className="field compact-field">
                     <span>Source</span>
                     <select value={filterSource} onChange={(e) => setFilterSource(e.target.value)}>
                       <option value="all">All sources</option>
@@ -891,18 +1018,18 @@ export function AppShell() {
                 {destinationView.error ? <p className="small error">{destinationView.error}</p> : null}
                 {preferredDest.trim() && !destinationView.error ? (
                   <p className="small muted" style={{ margin: 0 }}>
-                    Showing loads to {destinationView.target?.label} or along that corridor.
+                    Showing loads within {destDeadhead || "the"} DH-D miles of {destinationView.target?.label}.
                   </p>
                 ) : null}
-                {pickupDate ? (
+                {dateStart || dateEnd ? (
                   <p className="small muted" style={{ margin: 0 }}>
-                    Showing loads with pickup on or after {pickupDate}.
+                    Showing loads with pickup from {dateStart || "any"} to {dateEnd || "any"}.
                   </p>
                 ) : null}
                 <div className="kpis">
                   <div className="kpi"><b>{scout?.summary.total ?? "—"}</b><span>Loads in view cache</span></div>
                   <div className="kpi"><b>{scout?.summary.liveLoads ?? "—"}</b><span>Live public loads</span></div>
-                  <div className="kpi"><b>{scout?.summary.topAllInRpm != null ? `$${scout.summary.topAllInRpm.toFixed(2)}` : "—"}</b><span>Top all-in RPM</span></div>
+                  <div className="kpi"><b>{scout?.summary.topAllInRpm != null ? `$${scout.summary.topAllInRpm.toFixed(2)}` : "—"}</b><span>{includeDeadhead ? "Top all-in RPM" : "Top loaded RPM"}</span></div>
                   <div className="kpi"><b>{atRisk}</b><span>Drivers at risk / delayed</span></div>
                 </div>
                 <p className="small muted" style={{ margin: 0 }}>
@@ -973,7 +1100,7 @@ export function AppShell() {
                       </div>
                       <b className="pick-price">{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
                       <span className="pick-weight">{compactWeightLabel(load, equipmentCodes, equipmentMode, weightCap)}</span>
-                      <span className="pick-miles">{mileageBreakdown(load)}</span>
+                      <span className="pick-miles">{mileageBreakdown(load, includeDeadhead)}</span>
                       <span className="small muted pick-broker">{load.broker}</span>
                       <span className="pick-score">Score {load.qualityScore}</span>
                       <div className="row pick-actions">
@@ -1053,14 +1180,15 @@ export function AppShell() {
                   <table>
                     <thead>
                       <tr>
-                        <th>Score</th><th>Lane</th><th>Pickup</th><th>Equip</th><th>Cargo</th><th>Rate</th><th>All-in RPM</th>
-                        <th>DH</th><th>Miles</th><th>Broker</th><th>Source</th>
+                        <th>Score</th><th>Age</th><th>Lane</th><th>Pickup</th><th>Equip</th><th>Cargo</th><th>Rate</th><th>{includeDeadhead ? "All-in RPM" : "Loaded RPM"}</th>
+                        <th>DH-O</th><th>DH-D</th><th>Miles</th><th>Broker</th><th>Source</th>
                       </tr>
                     </thead>
                     <tbody>
                       {loads.slice(0, 80).map((load) => (
                         <tr key={load.id}>
                           <td>{load.qualityScore}</td>
+                          <td>{load.ageLabel || (load.ageMinutes != null ? `${load.ageMinutes} min` : "—")}</td>
                           <td className="lane-cell">
                             {load.originCity}, {load.originState} → {load.destCity}, {load.destState}
                             {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
@@ -1087,6 +1215,7 @@ export function AppShell() {
                           <td className="cargo-cell">
                             <strong>{formatLoadSize(load.loadSize)}</strong>
                             <span className="cargo-detail">{formatWeightCapacity(load, equipmentCodes, equipmentMode, weightCap)}</span>
+                            {load.capacity ? <span className="cargo-detail">Capacity {load.capacity}</span> : null}
                             {cargoDetailLines({ ...load, weightLbs: null }).map((line) => (
                               <span className="cargo-detail" key={line} title={line}>{line}</span>
                             ))}
@@ -1094,12 +1223,13 @@ export function AppShell() {
                           <td>{load.postedRate ? `$${load.postedRate}` : load.rateNote}</td>
                           <td>{load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}` : "—"}</td>
                           <td>{load.deadheadMiles ?? "—"}</td>
+                          <td>{load.destDeadheadMiles ?? load.destMatch?.milesFromTarget ?? "—"}</td>
                           <td>{load.loadedMiles ?? "—"}</td>
                           <td>
                             {load.broker}
-                            {load.brokerPhone || load.brokerMc || load.brokerDot ? (
+                            {load.contact || load.brokerPhone || load.brokerMc || load.brokerDot || load.csDtp ? (
                               <span className="cargo-detail">
-                                {[load.brokerPhone, load.brokerMc ? `MC ${load.brokerMc}` : "", load.brokerDot ? `DOT ${load.brokerDot}` : ""].filter(Boolean).join(" · ")}
+                                {[load.contact, load.brokerPhone && load.brokerPhone !== load.contact ? load.brokerPhone : "", load.brokerMc ? `MC ${load.brokerMc}` : "", load.brokerDot ? `DOT ${load.brokerDot}` : "", load.csDtp ? `CS/DTP ${load.csDtp}` : ""].filter(Boolean).join(" · ")}
                               </span>
                             ) : null}
                           </td>

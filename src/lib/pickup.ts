@@ -69,3 +69,35 @@ export function filterLoadsByPickupDate<T extends { pickupDate: string }>(
   if (!selected) return loads;
   return loads.filter((load) => pickupOnOrAfter(load.pickupDate, selected, reference));
 }
+
+export function pickupInRange(pickup: string, start: string, end: string, reference?: string | Date): boolean {
+  if (!start && !end) return true;
+  const iso = normalizePickupDate(pickup, reference ?? new Date());
+  if (!iso) return false;
+  if (start && iso < start) return false;
+  if (end && iso > end) return false;
+  return true;
+}
+
+export function filterLoadsByDateRange<T extends { pickupDate: string }>(
+  loads: T[],
+  start: string,
+  end: string,
+  reference?: string | Date,
+): T[] {
+  if (!start && !end) return loads;
+  return loads.filter((load) => pickupInRange(load.pickupDate, start, end, reference));
+}
+
+export function todayIsoDate(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+export function formatUsDate(iso: string): string {
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return iso;
+  return `${match[2]}/${match[3]}/${match[1]}`;
+}

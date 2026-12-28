@@ -67,7 +67,10 @@ export function scoreLoad(load: LoadRecord, targetRpm: number, maxDeadhead: numb
   load.qualityScore = Math.round(score * 10) / 10;
   load.scoreBasis = rated ? "rated (max 100)" : "unrated: pay unknown (max 45)";
   if (lm) {
-    const bench = targetRpm * (lm + (dh ?? 0));
+    const rpmMiles = load.allInRpm && load.postedRate
+      ? load.postedRate / load.allInRpm
+      : lm + (dh ?? 0);
+    const bench = targetRpm * rpmMiles;
     load.counterOffer = load.postedRate ? Math.round(Math.max(load.postedRate * 1.12, bench)) : Math.round(bench);
   }
   load.meetsTargetRpm = Boolean(load.allInRpm && load.allInRpm >= targetRpm);

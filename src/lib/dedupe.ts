@@ -183,6 +183,12 @@ function fillFrom(keep: LoadRecord, other: LoadRecord): LoadRecord {
   if (!next.lengthLabel && other.lengthLabel) next.lengthLabel = other.lengthLabel;
   if (!next.commodity && other.commodity) next.commodity = other.commodity;
   if (!next.sourceId && other.sourceId) next.sourceId = other.sourceId;
+  if (next.ageMinutes == null && other.ageMinutes != null) next.ageMinutes = other.ageMinutes;
+  if (!next.ageLabel && other.ageLabel) next.ageLabel = other.ageLabel;
+  if (next.destDeadheadMiles == null && other.destDeadheadMiles != null) next.destDeadheadMiles = other.destDeadheadMiles;
+  if (!next.capacity && other.capacity) next.capacity = other.capacity;
+  if (!next.contact && other.contact) next.contact = other.contact;
+  if (!next.csDtp && other.csDtp) next.csDtp = other.csDtp;
   return next;
 }
 

@@ -30,6 +30,12 @@ export type DatRawLoad = {
   brokerPhone?: string;
   brokerMc?: string;
   brokerDot?: string;
+  destDeadheadMiles?: number | null;
+  ageMinutes?: number | null;
+  ageLabel?: string;
+  capacity?: string;
+  contact?: string;
+  csDtp?: string;
 };
 
 export type DatConnectorStatus = {
@@ -276,23 +282,63 @@ async function authorizedFreight(path: string, token: string, init: RequestInit 
   });
 }
 
-async function searchBodies(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null) {
+export type DatApiSearch = {
+  destinationCity?: string;
+  destinationState?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  originDeadhead?: number;
+  destDeadhead?: number;
+  loadType?: "both" | "full" | "partial";
+  lengthFt?: number | null;
+  maxWeightLbs?: number | null;
+  searchBackHours?: number;
+};
+
+async function searchBodies(
+  city: string,
+  state: string,
+  equipment: string,
+  pickupDate?: string,
+  mode: EquipmentMode = "all",
+  maxWeightLbs?: number | null,
+  search: DatApiSearch = {},
+) {
   const codes = parseEquipmentSelection(equipment);
   const classes = codes.filter((code) => code !== "SB");
   const types = codes.includes("SB") ? (mode === "only" ? codes : ["SB", ...classes]) : (mode === "only" ? codes : []);
-  const availability = pickupDate
-    ? { earliestWhen: `${pickupDate}T00:00:00.000Z` }
+  const dateStart = search.dateStart || pickupDate || "";
+  const dateEnd = search.dateEnd || dateStart;
+  const availability = dateStart
+    ? {
+        earliestWhen: `${dateStart}T00:00:00.000Z`,
+        ...(dateEnd ? { latestWhen: `${dateEnd}T23:59:59.000Z` } : {}),
+      }
     : undefined;
-  const weight = maxWeightLbs != null && maxWeightLbs > 0 ? { maxWeightPounds: maxWeightLbs, maxWeightLbs } : {};
+  const weightLbs = search.maxWeightLbs ?? maxWeightLbs;
+  const weight = weightLbs != null && weightLbs > 0 ? { maxWeightPounds: weightLbs, maxWeightLbs: weightLbs } : {};
+  const originDeadhead = search.originDeadhead && search.originDeadhead > 0 ? search.originDeadhead : 150;
+  const destDeadhead = search.destDeadhead && search.destDeadhead > 0 ? search.destDeadhead : originDeadhead;
+  const maxAgeMinutes = (search.searchBackHours && search.searchBackHours > 0 ? search.searchBackHours : 24) * 60;
+  const fullPartial = search.loadType === "full" ? "FULL" : search.loadType === "partial" ? "PARTIAL" : "BOTH";
+  const length = search.lengthFt && search.lengthFt > 0 ? { maxLengthFeet: search.lengthFt, lengthFeet: search.lengthFt } : {};
+  const destination = search.destinationCity && search.destinationState
+    ? { city: search.destinationCity, stateProvince: search.destinationState, country: "US" }
+    : undefined;
   const flat = {
     origin: { city, stateProvince: state, country: "US" },
+    ...(destination ? { destination } : {}),
     equipmentType: codes[0],
     equipmentClasses: classes,
     equipmentTypes: types.length ? types : codes,
     equipmentMode: mode,
-    maxAgeMinutes: 1440,
+    maxAgeMinutes,
+    maxOriginDeadheadMiles: originDeadhead,
+    maxDestinationDeadheadMiles: destDeadhead,
+    fullPartial,
     ...weight,
-    ...(pickupDate ? { availability, pickupDate } : {}),
+    ...length,
+    ...(availability ? { availability, pickupDate: dateStart, dateEnd } : {}),
   };
   const criteria = {
     criteria: {
@@ -302,10 +348,16 @@ async function searchBodies(city: string, state: string, equipment: string, pick
           ? { types: types.length ? types : codes, classes }
           : { classes },
         origin: { place: { city, stateProv: state, country: "US" } },
+        ...(destination
+          ? { destination: { place: { city: destination.city, stateProv: destination.stateProvince, country: "US" } } }
+          : {}),
       },
-      maxAgeMinutes: 1440,
-      maxOriginDeadheadMiles: 150,
+      maxAgeMinutes,
+      maxOriginDeadheadMiles: originDeadhead,
+      maxDestinationDeadheadMiles: destDeadhead,
+      fullPartial,
       ...weight,
+      ...length,
       ...(availability ? { availability } : {}),
     },
   };
@@ -319,11 +371,12 @@ export async function fetchDatLoads(
   pickupDate?: string,
   mode: EquipmentMode = "all",
   maxWeightLbs?: number | null,
+  search: DatApiSearch = {},
 ): Promise<DatRawLoad[]> {
   const token = await getDatAccessToken();
   let payload: unknown = null;
   let lastStatus = 0;
-  for (const body of await searchBodies(city, state, equipment, pickupDate, mode, maxWeightLbs)) {
+  for (const body of await searchBodies(city, state, equipment, pickupDate, mode, maxWeightLbs, search)) {
     const response = await authorizedFreight("/search/v3/asset-queries", token, {
       method: "POST",
       body: JSON.stringify(body),

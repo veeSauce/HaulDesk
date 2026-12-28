@@ -25,6 +25,12 @@ export type LoadRecord = {
   loadedMiles: number | null;
   loadedMilesBasis: string;
   deadheadMiles: number | null;
+  destDeadheadMiles?: number | null;
+  ageMinutes?: number | null;
+  ageLabel?: string;
+  capacity?: string;
+  contact?: string;
+  csDtp?: string;
   postedRate: number | null;
   rateNote: string;
   loadedRpm: number | null;
@@ -70,6 +76,14 @@ export type ScoutResult = {
   targetRpm: number;
   maxDeadhead: number;
   pickupDate?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  destDeadhead?: number;
+  loadType?: "both" | "full" | "partial";
+  lengthFt?: number | null;
+  includeDeadhead?: boolean;
+  searchBackHours?: number;
+  destination?: string;
   equipmentMode?: "all" | "only";
   maxWeightLbs?: number | null;
   classCaps?: string;

@@ -209,6 +209,51 @@ a { color: var(--amber-2); }
   gap: 8px;
 }
 .scout-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dat-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+.dat-search-bar .field { flex: 1 1 132px; }
+.dat-search-bar .dest-field { flex: 1 1 190px; min-width: 180px; }
+.dat-search-bar .dh-field { flex: 0 0 78px; }
+.dat-search-bar .equip-field { flex: 1 1 180px; }
+.dat-search-bar .date-range { flex: 1 1 292px; min-width: 280px; }
+.date-range-inputs {
+  display: grid;
+  grid-template-columns: minmax(132px, 1fr) auto minmax(132px, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+.date-range-inputs input { min-width: 132px; }
+.dat-swap {
+  height: 38px;
+  min-width: 42px;
+  padding: 0 10px;
+  font-size: 1.1rem;
+}
+.dat-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: flex-end;
+}
+.dat-secondary .compact-field { flex: 0 1 148px; min-width: 120px; }
+.hauldesk-score-filter {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+.toggle-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.toggle-field input { width: auto; }
 .lookup { grid-template-columns: 140px 1fr auto; }
 .field {
   display: flex;
@@ -660,6 +705,8 @@ button:disabled {
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 1fr; }
   .kpis, .sources, .filters { grid-template-columns: 1fr 1fr; }
+  .dat-search-bar .field, .dat-search-bar .date-range, .dat-search-bar .equip-field { flex: 1 1 calc(50% - 8px); }
+  .dat-search-bar .dh-field { flex: 1 1 78px; }
   .pick {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
@@ -667,10 +714,19 @@ button:disabled {
 }
 @media (max-width: 700px) {
   .kpis, .sources, .filters, .lookup, .driver-form, .profile-form { grid-template-columns: 1fr; }
+  .dat-search-bar .field, .dat-search-bar .date-range, .dat-search-bar .equip-field, .dat-search-bar .dh-field, .dat-search-bar .dest-field { flex: 1 1 100%; min-width: 0; }
+  .dat-swap { width: 100%; }
+  .dat-secondary .compact-field { flex: 1 1 100%; min-width: 0; }
+  .date-range-inputs { grid-template-columns: 1fr; }
+  .date-range-inputs .muted { display: none; }
+  .date-range-inputs input { min-width: 0; width: 100%; }
+  .hauldesk-score-filter { border-left: 0; padding-left: 0; }
   .driver-roster-row, .assigned-row { grid-template-columns: 1fr; }
   .assign-pop { right: 12px; left: 12px; width: auto; bottom: 12px; }
   .topbar, .tabs { padding-left: 12px; padding-right: 12px; }
-  .layout { padding-left: 12px; padding-right: 44px; }
+  .layout { padding-left: 12px; padding-right: 64px; }
+  .dat-search-bar, .dat-secondary { padding-right: 4px; }
+  .dh-field input { padding-right: 10px; }
   .agent-tab.open { right: 0; }
   .agent-drawer { width: 100vw; }
   .top-actions { justify-content: flex-start; width: 100%; }

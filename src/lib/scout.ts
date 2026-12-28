@@ -1,7 +1,8 @@
 import { EQUIPMENT_COVERAGE_LOADS } from "@/data/equipment-coverage";
 import { SAMPLE_LOADS } from "@/data/sample-loads";
 import { cleanCargoNote, parseLength, parsePostedLoadSize, trulosCargoNote } from "@/lib/cargo";
-import { datConnectorStatus, fetchDatLoads } from "@/lib/dat";
+import { datConnectorStatus, fetchDatLoads, type DatApiSearch } from "@/lib/dat";
+import { applyDestinationPreference, parseDestination } from "@/lib/destination";
 import { datSessionLoads, datSessionPublic } from "@/lib/dat-session";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
@@ -21,7 +22,15 @@ import {
   type WeightCap,
 } from "@/lib/equipment";
 import { extractEmail } from "@/lib/pick-email";
-import { filterLoadsByPickupDate, normalizePickupDate } from "@/lib/pickup";
+import { normalizePickupDate } from "@/lib/pickup";
+import {
+  applyScoutSearchFilters,
+  parseIsoDate,
+  parseLoadType,
+  parsePositiveNumber,
+  parseSearchBackHours,
+  type LoadTypeFilter,
+} from "@/lib/search-filters";
 import { BROWSER_UA, publicFetch } from "@/lib/http";
 import { equipGroup, equipMatch, money, num, scoreLoad, titleCase } from "@/lib/score";
 import type { LoadRecord, ScoutResult, SourceKind, SourceStatus } from "@/lib/types";
@@ -365,6 +374,7 @@ function enrich(
   equipment: string,
   targetRpm: number,
   maxDeadhead: number,
+  includeDeadhead = true,
 ): LoadRecord[] {
   const uniq: RawLoad[] = [];
   const seen = new Set<string>();
@@ -408,9 +418,12 @@ function enrich(
       const deadheadMiles = deadhead != null ? Math.round(deadhead) : null;
       const postedRate = rawLoad.postedRate;
       const loadedRpm = postedRate && loadedMiles ? Math.round((postedRate / loadedMiles) * 100) / 100 : null;
+      const tripMiles = loadedMiles
+        ? loadedMiles + (includeDeadhead ? deadheadMiles ?? 0 : 0)
+        : null;
       const allInRpm =
-        postedRate && loadedMiles
-          ? Math.round((postedRate / (loadedMiles + (deadheadMiles ?? 0))) * 100) / 100
+        postedRate && tripMiles
+          ? Math.round((postedRate / tripMiles) * 100) / 100
           : null;
       const load: LoadRecord = {
         ...rawLoad,
@@ -499,7 +512,7 @@ function sourceMatch(source: string, id: string): boolean {
   return false;
 }
 
-async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const connector = await datConnectorStatus(false);
   const session = datSessionPublic();
   const sessionLoads = datSessionLoads();
@@ -516,11 +529,11 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
     badge: connector.badge,
   };
   const loads: RawLoad[] = [];
-  if (session.connected) {
+  if (session.connected || session.phase === "syncing") {
     loads.push(...sessionLoads);
-    status.ok = true;
+    status.ok = session.connected;
     status.kind = "live";
-    status.badge = "LIVE";
+    status.badge = session.connected ? "LIVE" : status.badge;
     status.note = session.note;
   } else if (session.phase === "blocked" || session.phase === "failed") {
     status.badge = "AUTH FAILED";
@@ -534,14 +547,24 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
     }
     return { loads, status };
   }
-  if (!connector.configured) {
+  if (!connector.configured || !queryDat) {
+    if (connector.configured && !queryDat) {
+      const cachedDat = cachedLoads.filter((load) => load.source === "DAT One" && !loads.some((item) => item.id === load.id));
+      for (const load of cachedDat) loads.push({ ...load, sourceKind: load.sourceKind === "live" ? "cached" : load.sourceKind });
+      if (!session.connected) {
+        status.note = "DAT One API credentials are configured. Click Scout Live Loads to query DAT One.";
+        status.badge = "LIVE";
+        status.ok = cachedDat.length > 0 || session.connected;
+        status.kind = cachedDat.length ? "cached" : status.kind;
+      }
+    }
     status.loads = loads.length;
     status.withRate = loads.filter((load) => load.postedRate).length;
     status.fetchedAt = new Date().toISOString();
     return { loads, status };
   }
   try {
-    const apiLoads = await fetchDatLoads(city, state, equipment, pickupDate, mode, maxWeightLbs);
+    const apiLoads = await fetchDatLoads(city, state, equipment, pickupDate, mode, maxWeightLbs, search);
     loads.push(...apiLoads);
     status.ok = true;
     status.kind = "live";
@@ -577,12 +600,30 @@ export async function scoutLoads(options: {
   targetRpm: number;
   maxDeadhead: number;
   pickupDate?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  destination?: string;
+  destDeadhead?: number;
+  loadType?: string;
+  lengthFt?: string | number | null;
+  includeDeadhead?: boolean;
+  searchBackHours?: string | number;
   refresh?: boolean;
+  queryDat?: boolean;
 }): Promise<ScoutResult> {
   const parsed = parseOrigin(options.origin) ?? { city: "Chicago", state: "IL" };
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
   const origin = `${parsed.city}, ${parsed.state}`;
-  const pickupDate = options.pickupDate && /^\d{4}-\d{2}-\d{2}$/.test(options.pickupDate) ? options.pickupDate : "";
+  const dateStart = parseIsoDate(options.dateStart) || parseIsoDate(options.pickupDate);
+  const dateEnd = parseIsoDate(options.dateEnd) || dateStart;
+  const pickupDate = dateStart;
+  const destination = String(options.destination ?? "").trim().slice(0, 60);
+  const destDeadhead = parsePositiveNumber(options.destDeadhead ?? options.maxDeadhead, 999) ?? options.maxDeadhead;
+  const loadType: LoadTypeFilter = parseLoadType(options.loadType);
+  const lengthFt = parsePositiveNumber(options.lengthFt ?? null, 99);
+  const includeDeadhead = options.includeDeadhead !== false;
+  const searchBackHours = parseSearchBackHours(options.searchBackHours);
+  const destTarget = destination ? parseDestination(destination) : null;
   const selectedEquipment = parseEquipmentSelection(options.equipment);
   const equipmentMode = parseEquipmentMode(options.equipmentMode);
   const equipmentKey = serializeEquipmentSelection(selectedEquipment);
@@ -592,7 +633,7 @@ export async function scoutLoads(options: {
   }, selectedEquipment);
   const classCapsKey = serializeClassCaps(weightCap.byClass);
   const datSession = datSessionPublic();
-  const key = `v8|${origin}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${pickupDate}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}`;
+  const key = `v9|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
@@ -611,11 +652,15 @@ export async function scoutLoads(options: {
       (cached.classCaps || "") === classCapsKey &&
       cached.equipmentSchema === 4 &&
       (cached.pickupDate || "") === pickupDate &&
+      (cached.dateEnd || cached.pickupDate || "") === dateEnd &&
+      (cached.destination || "") === destination &&
+      (cached.loadType || "both") === loadType &&
+      (cached.includeDeadhead !== false) === includeDeadhead &&
       cached.summary?.duplicatesMerged != null &&
       Array.isArray(cached.topPicks) &&
       cached.sources.some((source) => source.id === "dat") &&
       cached.cargoSchema === 1 &&
-      cached.pickupSchema === 1 &&
+      cached.pickupSchema === 2 &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
     ) {
       memory.scoutMemo = { key, at: Date.now(), result: cached };
@@ -627,7 +672,28 @@ export async function scoutLoads(options: {
       fetchTrulos(parsed.state),
       fetchTql(parsed.city, parsed.state, pickupDate),
       fetch123(parsed.city, parsed.state),
-      fetchDat(parsed.city, parsed.state, equipmentKey, pickupDate, equipmentMode, weightCap.overallLbs),
+      fetchDat(
+        parsed.city,
+        parsed.state,
+        equipmentKey,
+        pickupDate,
+        equipmentMode,
+        weightCap.overallLbs,
+        Boolean(options.queryDat),
+        (cached?.loads ?? []).filter((load) => load.source === "DAT One" || load.seenOn?.includes("DAT One") || load.alsoOn?.includes("DAT One")),
+        {
+          destinationCity: destTarget?.city,
+          destinationState: destTarget?.state,
+          dateStart,
+          dateEnd,
+          originDeadhead: options.maxDeadhead,
+          destDeadhead,
+          loadType,
+          lengthFt,
+          maxWeightLbs: weightCap.overallLbs,
+          searchBackHours,
+        },
+      ),
     ]);
     const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads];
     const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status], cached);
@@ -648,6 +714,7 @@ export async function scoutLoads(options: {
       equipmentKey,
       options.targetRpm,
       options.maxDeadhead,
+      includeDeadhead,
     );
     const merged = mergeCrossPlatformLoads(enriched);
     const loads = merged.loads
@@ -656,15 +723,28 @@ export async function scoutLoads(options: {
         const loadedMiles = load.loadedMiles;
         const deadheadMiles = load.deadheadMiles;
         load.loadedRpm = postedRate && loadedMiles ? Math.round((postedRate / loadedMiles) * 100) / 100 : null;
+        const tripMiles = loadedMiles
+          ? loadedMiles + (includeDeadhead ? deadheadMiles ?? 0 : 0)
+          : null;
         load.allInRpm =
-          postedRate && loadedMiles
-            ? Math.round((postedRate / (loadedMiles + (deadheadMiles ?? 0))) * 100) / 100
+          postedRate && tripMiles
+            ? Math.round((postedRate / tripMiles) * 100) / 100
             : null;
         return scoreLoad(load, options.targetRpm, options.maxDeadhead);
       })
       .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
-    const dated = filterLoadsByPickupDate(loads, pickupDate, new Date())
-      .filter((load) => loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap));
+    const filtered = applyScoutSearchFilters(loads, {
+      dateStart,
+      dateEnd,
+      maxDeadhead: options.maxDeadhead,
+      loadType,
+      lengthFt,
+      searchBackHours,
+      reference: new Date(),
+    }).filter((load) => loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap));
+    const dated = destination
+      ? applyDestinationPreference(filtered, truck, destination, destDeadhead).loads
+      : filtered;
     const sources = [...fallback.statuses, coverageStatus].map((status) => {
       const matched = dated.filter((load) => {
         const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
@@ -676,11 +756,11 @@ export async function scoutLoads(options: {
         withRate: matched.filter((load) => load.postedRate).length,
       };
     });
-    const datedSources = pickupDate
+    const datedSources = dateStart || dateEnd
       ? sources.map((status) => ({
           ...status,
           note: status.ok
-            ? `${status.note} Pickup filter kept ${status.loads} load${status.loads === 1 ? "" : "s"} on or after ${pickupDate}.`
+            ? `${status.note} Date range kept ${status.loads} load${status.loads === 1 ? "" : "s"} from ${dateStart || "any"} to ${dateEnd || "any"}.`
             : status.note,
         }))
       : sources;
@@ -696,8 +776,16 @@ export async function scoutLoads(options: {
       targetRpm: options.targetRpm,
       maxDeadhead: options.maxDeadhead,
       pickupDate,
+      dateStart,
+      dateEnd,
+      destination,
+      destDeadhead,
+      loadType,
+      lengthFt,
+      includeDeadhead,
+      searchBackHours,
       cargoSchema: 1,
-      pickupSchema: 1,
+      pickupSchema: 2,
       equipmentSchema: 4,
       truck,
       sources: datedSources,
@@ -713,7 +801,7 @@ export async function scoutLoads(options: {
           return best == null ? load.allInRpm : Math.max(best, load.allInRpm);
         }, null),
         targetMatches: dated.filter((l) => l.equipmentMatch >= 0.9).length,
-        duplicatesMerged: pickupDate
+        duplicatesMerged: dateStart || dateEnd
           ? dated.filter((load) => (load.alsoOn?.length ?? 0) > 0).length
           : merged.duplicatesMerged,
       },

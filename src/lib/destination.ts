@@ -105,6 +105,7 @@ export function matchDestination(
   load: LoadRecord,
   originPoint: { lat: number; lon: number } | null,
   target: DestinationTarget,
+  destDeadheadMiles?: number | null,
 ): DestinationMatch | null {
   const destPoint = geocode(load.destCity, load.destState);
   const milesFromTarget =
@@ -118,7 +119,9 @@ export function matchDestination(
     };
   }
 
-  const nearLimit = target.stateOnly ? 180 : 100;
+  const nearLimit = destDeadheadMiles != null && destDeadheadMiles > 0
+    ? destDeadheadMiles
+    : target.stateOnly ? 180 : 100;
   if (milesFromTarget != null && milesFromTarget <= nearLimit) {
     return {
       kind: "near",
@@ -151,6 +154,7 @@ export function applyDestinationPreference(
   loads: LoadRecord[],
   originPoint: { lat: number; lon: number } | null,
   destination: string,
+  destDeadheadMiles?: number | null,
 ): { loads: Array<LoadRecord & { destMatch?: DestinationMatch }>; target: DestinationTarget | null; error: string } {
   const trimmed = destination.trim();
   if (!trimmed) return { loads, target: null, error: "" };
@@ -158,13 +162,15 @@ export function applyDestinationPreference(
   if (!target) {
     return { loads, target: null, error: "Enter a destination as City, ST or a state code." };
   }
+  const radius = destDeadheadMiles != null && destDeadheadMiles > 0 ? destDeadheadMiles : null;
 
   const ranked = loads
-    .map((load) => {
-      const destMatch = matchDestination(load, originPoint, target);
-      return destMatch ? { ...load, destMatch } : null;
+    .flatMap((load) => {
+      const destMatch = matchDestination(load, originPoint, target, radius);
+      if (!destMatch) return [];
+      if (radius != null && destMatch.milesFromTarget != null && destMatch.milesFromTarget > radius) return [];
+      return [{ ...load, destMatch, destDeadheadMiles: load.destDeadheadMiles ?? destMatch.milesFromTarget ?? null }];
     })
-    .filter((load): load is LoadRecord & { destMatch: DestinationMatch } => Boolean(load))
     .sort((a, b) => {
       const kind = KIND_RANK[a.destMatch.kind] - KIND_RANK[b.destMatch.kind];
       if (kind) return kind;

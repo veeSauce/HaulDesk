@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { normalizeDatMatch, type DatRawLoad } from "@/lib/dat";
 import { extractEmail } from "@/lib/pick-email";
+import { formatUsDate } from "@/lib/pickup";
 import { money, num, titleCase } from "@/lib/score";
+import { parseAgeMinutes, type LoadTypeFilter } from "@/lib/search-filters";
 
 export type DatSessionPhase =
   | "idle"
@@ -107,8 +109,28 @@ function pillFor(phase: DatSessionPhase, loadCount: number): string {
   return loadCount > 0 ? "DAT One: Connected" : "DAT One: Not Connected";
 }
 
+export type DatSearchParams = {
+  origin: string;
+  destination: string;
+  equipment: string;
+  equipmentMode: string;
+  equipmentLabels: string[];
+  maxWeightLbs: number | null;
+  pickupDate: string;
+  dateStart: string;
+  dateEnd: string;
+  maxDeadhead: number;
+  destDeadhead: number;
+  loadType: LoadTypeFilter;
+  lengthFt: number | null;
+  includeDeadhead: boolean;
+  searchBackHours: number;
+  minRatePerMile: number;
+};
+
 export function datSessionLoads(): DatRawLoad[] {
-  return state().phase === "live" ? state().loads.map((load) => ({ ...load })) : [];
+  const phase = state().phase;
+  return phase === "live" || phase === "syncing" ? state().loads.map((load) => ({ ...load })) : [];
 }
 
 export function datSessionPublic(): DatSessionPublic {
@@ -540,6 +562,12 @@ function normalizeDashboardLoad(raw: unknown): DatRawLoad | null {
     brokerPhone: textField(row, ["brokerPhone", "phone", "contactPhone"]) || textField(poster, ["phone", "phoneNumber"]),
     brokerMc: textField(row, ["brokerMc", "mc", "mcNumber", "docket"]) || textField(poster, ["mcNumber", "mc"]),
     brokerDot: textField(row, ["brokerDot", "dot", "usdot", "dotNumber"]) || textField(poster, ["dotNumber", "usdot"]),
+    destDeadheadMiles: num(row.destDeadheadMiles) ?? num(row.destinationDeadhead) ?? num(row.dhd),
+    ageLabel: textField(row, ["age", "ageLabel", "postedAge"]),
+    ageMinutes: num(row.ageMinutes) ?? parseAgeMinutes(textField(row, ["age", "ageLabel", "postedAge"])),
+    capacity: textField(row, ["capacity", "capacityType"]),
+    contact: textField(row, ["contact", "contactName"]) || textField(poster, ["name", "contactName"]),
+    csDtp: textField(row, ["csDtp", "csdtp", "creditScore", "daysToPay"]),
   };
 }
 
@@ -563,7 +591,109 @@ function loadsFromBodies(bodies: string[]): DatRawLoad[] {
   return loads.slice(0, 150);
 }
 
+function placeParts(value: string) {
+  const match = value.replace(/\s+/g, " ").trim().match(/^(.+?),\s*([A-Za-z]{2})\b/);
+  if (!match) return { city: "", state: "" };
+  return { city: titleCase(match[1]), state: match[2].toUpperCase() };
+}
+
+function cellNumber(value: string) {
+  const match = value.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+function headerKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function tableValue(row: Record<string, string>, keys: string[]) {
+  for (const key of keys) {
+    const found = Object.entries(row).find(([name]) => headerKey(name) === headerKey(key) || headerKey(name).includes(headerKey(key)));
+    if (found?.[1]) return found[1];
+  }
+  return "";
+}
+
+async function loadsFromTable(cdp: Cdp, sessionId: string): Promise<DatRawLoad[]> {
+  const rows = await evaluate<Array<Record<string, string>>>(
+    cdp,
+    sessionId,
+    `(() => {
+      const tables = [...document.querySelectorAll("table")];
+      const table = tables.find((item) => /origin/i.test(item.innerText || "") && /dest/i.test(item.innerText || "")) || tables[0];
+      if (!table) return [];
+      const headers = [...table.querySelectorAll("thead th, tr th")].map((cell) => (cell.innerText || "").trim()).filter(Boolean);
+      const bodyRows = [...table.querySelectorAll("tbody tr")];
+      const sourceRows = bodyRows.length ? bodyRows : [...table.querySelectorAll("tr")].slice(headers.length ? 1 : 0);
+      return sourceRows.map((tr) => {
+        const cells = [...tr.querySelectorAll("td")].map((cell) => (cell.innerText || "").replace(/\\s+/g, " ").trim());
+        const record = {};
+        headers.forEach((header, index) => { record[header] = cells[index] || ""; });
+        if (!headers.length) {
+          record.Origin = cells[3] || cells[0] || "";
+          record.Destination = cells[5] || cells[1] || "";
+        }
+        record.href = (tr.querySelector("a[href]") && tr.querySelector("a[href]").href) || location.href;
+        return record;
+      }).filter((record) => Object.values(record).some((value) => value));
+    })()`,
+  );
+  const loads: DatRawLoad[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const origin = placeParts(tableValue(row, ["Origin", "Pickup"]));
+    const dest = placeParts(tableValue(row, ["Destination", "Dest"]));
+    if (!origin.city || !dest.city) continue;
+    const rateText = tableValue(row, ["Rate"]);
+    const postedRate = money(rateText);
+    const trip = cellNumber(tableValue(row, ["Trip", "Trip Miles", "Miles"]));
+    const ageLabel = tableValue(row, ["Age"]);
+    const pickup = tableValue(row, ["Pick Up", "Pickup", "PickUp"]);
+    const equipment = tableValue(row, ["EQ", "Equipment"]) || "V";
+    const lengthText = tableValue(row, ["Length"]);
+    const weightText = tableValue(row, ["Weight"]);
+    const company = tableValue(row, ["Company"]) || "DAT One posting";
+    const contact = tableValue(row, ["Contact"]);
+    const id = `${origin.city}-${origin.state}-${dest.city}-${dest.state}-${postedRate ?? "na"}-${trip ?? "na"}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    loads.push({
+      id: `dat-${id}`,
+      source: "DAT One",
+      sourceId: id,
+      sourceUrl: safeDatUrl(row.href) || "https://one.dat.com/search-loads",
+      sourceKind: "live",
+      originCity: origin.city,
+      originState: origin.state,
+      destCity: dest.city,
+      destState: dest.state,
+      equipment,
+      loadSize: "",
+      weightLbs: cellNumber(weightText),
+      lengthFt: cellNumber(lengthText),
+      lengthLabel: lengthText,
+      commodity: "",
+      pickupDate: pickup,
+      loadedMiles: trip,
+      loadedMilesBasis: trip ? "posted by DAT One" : "",
+      postedRate,
+      rateNote: postedRate ? "Posted" : "No rate posted",
+      broker: company,
+      brokerPhone: contact,
+      destDeadheadMiles: cellNumber(tableValue(row, ["DH-D", "DHD"])),
+      ageLabel,
+      ageMinutes: parseAgeMinutes(ageLabel),
+      capacity: tableValue(row, ["Capacity"]),
+      contact,
+      csDtp: tableValue(row, ["CS/DTP", "CSDTP", "CS DTP"]),
+    });
+  }
+  return loads.slice(0, 150);
+}
+
 async function loadsFromPage(cdp: Cdp, sessionId: string): Promise<DatRawLoad[]> {
+  const tableLoads = await loadsFromTable(cdp, sessionId);
+  if (tableLoads.length) return tableLoads;
   const rows = await evaluate<Array<Record<string, string>>>(
     cdp,
     sessionId,
@@ -589,7 +719,7 @@ async function loadsFromPage(cdp: Cdp, sessionId: string): Promise<DatRawLoad[]>
       id: `dat-${id}`,
       source: "DAT One",
       sourceId: id,
-      sourceUrl: safeDatUrl(page.href) || "https://one.dat.com/",
+      sourceUrl: safeDatUrl(page.href) || "https://one.dat.com/search-loads",
       sourceKind: "live",
       originCity,
       originState: match[2],
@@ -612,30 +742,170 @@ async function loadsFromPage(cdp: Cdp, sessionId: string): Promise<DatRawLoad[]>
   return loads.slice(0, 150);
 }
 
-async function openSearch(cdp: Cdp, sessionId: string) {
-  await evaluate(
+async function setSearchField(cdp: Cdp, sessionId: string, field: string, value: string) {
+  const payload = JSON.stringify({ field, value });
+  return evaluate<boolean>(
     cdp,
     sessionId,
     `(() => {
-      const link = [...document.querySelectorAll("a, button")].find((el) => /search loads|load board|find loads/i.test(el.innerText || ""));
-      if (link) link.click();
-      return Boolean(link);
+      const { field, value } = ${payload};
+      if (value == null || value === "") return false;
+      const visible = (el) => el && el.offsetParent !== null;
+      const labelText = (el) => {
+        const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+        const wrap = el.closest("label");
+        return ((id && id.textContent) || (wrap && wrap.textContent) || el.getAttribute("aria-label") || el.placeholder || el.name || el.id || "").toLowerCase();
+      };
+      const fields = [...document.querySelectorAll("input, select, textarea, [role=combobox], [role=switch], button")].filter(visible);
+      const setValue = (el, next) => {
+        if (!el) return false;
+        if (el.tagName === "BUTTON" || el.getAttribute("role") === "switch" || el.getAttribute("role") === "combobox") {
+          el.click();
+          return true;
+        }
+        const proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        el.focus();
+        if (el.tagName === "SELECT") {
+          const option = [...el.options].find((item) => (item.textContent || item.value || "").toLowerCase().includes(String(next).toLowerCase()) || String(item.value).toLowerCase() === String(next).toLowerCase());
+          if (option) el.value = option.value;
+          else if (setter) setter.call(el, String(next));
+          else el.value = String(next);
+        } else if (setter) setter.call(el, String(next));
+        else el.value = String(next);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      };
+      const matchers = {
+        origin: (text) => /\\borigin\\b/.test(text) && !/dh-?o|deadhead|radius/.test(text),
+        dho: (text) => /dh-?o|origin deadhead|origin radius/.test(text),
+        destination: (text) => /\\bdestination\\b|\\bdest\\b/.test(text) && !/dh-?d|deadhead|radius/.test(text),
+        dhd: (text) => /dh-?d|destination deadhead|dest(?:ination)? radius/.test(text),
+        equipment: (text) => /equipment/.test(text),
+        loadType: (text) => /load type|full\\s*&\\s*partial|full.?partial/.test(text),
+        length: (text) => /length/.test(text),
+        weight: (text) => /weight|lbs/.test(text),
+        dateRange: (text) => /date range|pickup date|available/.test(text),
+        dateStart: (text) => /start date|from date|date from/.test(text),
+        dateEnd: (text) => /end date|to date|date to/.test(text),
+        searchBack: (text) => /search back|max age|posted within/.test(text),
+        includeDeadhead: (text) => /include deadhead/.test(text),
+      };
+      const matcher = matchers[field];
+      const target = matcher ? fields.find((el) => matcher(labelText(el))) : null;
+      if (!target) return false;
+      if (field === "includeDeadhead") {
+        const on = String(value) === "1" || String(value).toLowerCase() === "true";
+        const checked = target.checked === true || target.getAttribute("aria-checked") === "true";
+        if (checked !== on) target.click();
+        return true;
+      }
+      if (field === "equipment") {
+        target.click();
+        const labels = String(value).split("|").map((item) => item.trim()).filter(Boolean);
+        const options = [...document.querySelectorAll("[role=option], label, li, button")].filter(visible);
+        for (const label of labels) {
+          const option = options.find((el) => (el.innerText || "").toLowerCase().includes(label.toLowerCase()));
+          if (option) option.click();
+        }
+        return true;
+      }
+      return setValue(target, value);
     })()`,
   );
 }
 
-async function syncDashboard(cdp: Cdp, sessionId: string) {
-  setPhase("syncing", "Fetching loads from the DAT One dashboard.");
+async function clickDatSearch(cdp: Cdp, sessionId: string) {
+  return evaluate<boolean>(
+    cdp,
+    sessionId,
+    `(() => {
+      const visible = (el) => el && el.offsetParent !== null;
+      const search = [...document.querySelectorAll("button, input[type=submit]")].find((el) => visible(el) && /^\\s*search\\s*$/i.test(el.innerText || el.value || ""));
+      if (search) search.click();
+      return Boolean(search);
+    })()`,
+  );
+}
+
+function loadTypeLabel(loadType: LoadTypeFilter) {
+  if (loadType === "full") return "Full";
+  if (loadType === "partial") return "Partial";
+  return "Full & Partial";
+}
+
+function searchBackLabel(hours: number) {
+  return hours === 1 ? "1 HR" : `${hours} HRS`;
+}
+
+async function syncDashboard(cdp: Cdp, sessionId: string, params: DatSearchParams) {
+  setPhase("syncing", "Searching DAT One with the current HaulDesk filters.");
+  await cdp.send("Page.navigate", { url: "https://one.dat.com/search-loads" }, sessionId);
   await politeDelay();
   if (await stopIfBlocked(cdp, sessionId)) return;
-  await openSearch(cdp, sessionId);
+  const originFilled = await setSearchField(cdp, sessionId, "origin", params.origin);
   await politeDelay();
   if (await stopIfBlocked(cdp, sessionId)) return;
-  const parsed = loadsFromBodies(cdp.bodies);
+  await setSearchField(cdp, sessionId, "dho", String(params.maxDeadhead));
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  if (params.destination) {
+    await setSearchField(cdp, sessionId, "destination", params.destination);
+    await politeDelay();
+    if (await stopIfBlocked(cdp, sessionId)) return;
+  }
+  await setSearchField(cdp, sessionId, "dhd", String(params.destDeadhead));
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  const equipmentValue = [...params.equipmentLabels, params.equipmentMode === "only" ? "ONLY" : "ALL"].join("|");
+  await setSearchField(cdp, sessionId, "equipment", equipmentValue);
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  await setSearchField(cdp, sessionId, "loadType", loadTypeLabel(params.loadType));
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  if (params.lengthFt) {
+    await setSearchField(cdp, sessionId, "length", String(params.lengthFt));
+    await politeDelay();
+    if (await stopIfBlocked(cdp, sessionId)) return;
+  }
+  if (params.maxWeightLbs) {
+    await setSearchField(cdp, sessionId, "weight", String(params.maxWeightLbs));
+    await politeDelay();
+    if (await stopIfBlocked(cdp, sessionId)) return;
+  }
+  if (params.dateStart || params.dateEnd) {
+    const range = `${formatUsDate(params.dateStart || params.dateEnd)} - ${formatUsDate(params.dateEnd || params.dateStart)}`;
+    const ranged = await setSearchField(cdp, sessionId, "dateRange", range);
+    if (!ranged) {
+      await setSearchField(cdp, sessionId, "dateStart", formatUsDate(params.dateStart || params.dateEnd));
+      await politeDelay();
+      if (await stopIfBlocked(cdp, sessionId)) return;
+      await setSearchField(cdp, sessionId, "dateEnd", formatUsDate(params.dateEnd || params.dateStart));
+    }
+    await politeDelay();
+    if (await stopIfBlocked(cdp, sessionId)) return;
+  }
+  await setSearchField(cdp, sessionId, "includeDeadhead", params.includeDeadhead ? "1" : "0");
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  await setSearchField(cdp, sessionId, "searchBack", searchBackLabel(params.searchBackHours));
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  const searched = await clickDatSearch(cdp, sessionId);
+  await politeDelay();
+  if (await stopIfBlocked(cdp, sessionId)) return;
+  if (!originFilled && !searched) {
+    setPhase("live", "Connected to DAT One, but the Search Loads form was not found. No new DAT loads were added.");
+    return;
+  }
+  const tableLoads = await loadsFromTable(cdp, sessionId);
+  const parsed = tableLoads.length ? tableLoads : loadsFromBodies(cdp.bodies);
   const scraped = parsed.length ? [] : await loadsFromPage(cdp, sessionId);
   const loads = parsed.length ? parsed : scraped;
   state().loads = loads;
-  setPhase("live", loads.length ? `Connected to DAT One — ${loads.length} loads synced` : "Connected to DAT One. The dashboard returned no readable loads.");
+  setPhase("live", loads.length ? `DAT One search returned ${loads.length} loads.` : "DAT One search returned no readable loads.");
 }
 
 async function finishLogin(cdp: Cdp, sessionId: string, submittedPassword: boolean) {
@@ -675,7 +945,8 @@ async function finishLogin(cdp: Cdp, sessionId: string, submittedPassword: boole
     await stopBrowser();
     return;
   }
-  await syncDashboard(cdp, sessionId);
+  state().loads = [];
+  setPhase("live", "Connected to DAT One. The session is on standby until Scout Live Loads.");
 }
 
 function jobCurrent(jobId: number) {
@@ -761,7 +1032,7 @@ async function runLogin(email: string, password: string, jobId: number) {
   }
 }
 
-async function runRefresh(jobId: number) {
+async function runRefresh(jobId: number, params: DatSearchParams) {
   if (!jobCurrent(jobId)) return;
   const current = state();
   const cdp = current.cdp;
@@ -779,9 +1050,10 @@ async function runRefresh(jobId: number) {
       await stopBrowser();
       return;
     }
-    await syncDashboard(cdp, sessionId);
+    await syncDashboard(cdp, sessionId, params);
   } catch {
-    setPhase("failed", "DAT One refresh failed. The saved session was left unused and no new loads were added.");
+    if (state().browser) setPhase("live", "DAT One search failed. The signed-in session is still on standby and no new loads were added.");
+    else setPhase("failed", "DAT One search failed. Connect again to sign in.");
   }
 }
 
@@ -822,16 +1094,16 @@ export async function submitDatCode(code: string) {
   return datSessionStatus();
 }
 
-export async function refreshDatSession() {
+export async function refreshDatSession(params: DatSearchParams) {
   const current = state();
   if (current.phase === "connecting" || current.phase === "syncing" || current.phase === "needs_2fa") {
     return datSessionStatus();
   }
   if (current.phase !== "live") return datSessionStatus();
-  setPhase("syncing", "Refreshing DAT One loads with the saved session.");
+  setPhase("syncing", "Searching DAT One with the current HaulDesk filters.");
   current.jobId += 1;
   const jobId = current.jobId;
-  current.job = runRefresh(jobId).finally(() => {
+  current.job = runRefresh(jobId, params).finally(() => {
     if (state().jobId === jobId) state().job = null;
   });
   return datSessionStatus();
