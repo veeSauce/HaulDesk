@@ -12,7 +12,7 @@ export function PickLifecycleButton({
   onReview: () => void;
 }) {
   if (!pick) {
-    return <button type="button" className="ghost" onClick={onPick}>Pick</button>;
+    return <button type="button" className="pick-action" onClick={onPick}>Pick</button>;
   }
   if (pick.lifecycle === "confirmed") {
     return <button type="button" className="pick-state confirmed" onClick={onReview}>Confirmed</button>;

@@ -618,16 +618,33 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   border-radius: 12px;
 }
 .badge.picked { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 50%, var(--line)); text-transform: none; }
+.pick-action,
 .pick-state {
   border-radius: 999px;
   padding: 8px 14px;
-  font-weight: 600;
+  font-weight: 700;
   border: 1px solid transparent;
   white-space: nowrap;
 }
+.pick-action {
+  background: #d7263d;
+  color: #fff;
+}
+.pick-action:hover,
+.pick-action:focus-visible {
+  background: #b11226;
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(215, 38, 61, 0.38);
+}
 .pick-state.awaiting {
-  background: #f5c518;
-  color: #1a1304;
+  background: #f07818;
+  color: #1a1208;
+}
+.pick-state.awaiting:hover,
+.pick-state.awaiting:focus-visible {
+  background: #d9650c;
+  color: #1a1208;
+  box-shadow: 0 0 0 3px rgba(240, 120, 24, 0.38);
 }
 .pick-state.confirmed {
   background: #1f9d55;
@@ -798,7 +815,7 @@ button:disabled {
   .top-actions { justify-content: flex-start; width: 100%; }
   .header-updated { white-space: normal; }
   .pick { grid-template-columns: auto minmax(0, 1fr); }
-  .pick-price, .pick-weight, .pick-miles, .pick-broker, .pick-score, .pick .ghost, .pick .pick-actions { grid-column: 2; }
+  .pick-price, .pick-weight, .pick-miles, .pick-broker, .pick-score, .pick .ghost, .pick .pick-action, .pick .pick-state, .pick .pick-actions { grid-column: 2; }
   .equip-row { grid-template-columns: auto auto minmax(0, 1fr); }
   .equip-max, .equip-info { grid-column: 3; }
   .pick-state { white-space: normal; }
