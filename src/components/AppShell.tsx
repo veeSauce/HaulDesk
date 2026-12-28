@@ -887,7 +887,7 @@ export function AppShell() {
                     </p>
                   </div>
                   <button className="primary" onClick={() => refreshLoads().catch(() => undefined)} disabled={scouting || datSync?.busy}>
-                    {scouting || datSync?.busy ? "Scouting…" : "Scout Live Loads"}
+                    {scouting || datSync?.phase === "syncing" ? "Scouting…" : "Scout Live Loads"}
                   </button>
                 </div>
                 <div className="dat-search-bar">
