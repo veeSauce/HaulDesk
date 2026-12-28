@@ -15,19 +15,25 @@ export function LoadBoardsMenu({
   sources,
   datLive,
   datNote,
+  truckerToolsLive,
+  truckerToolsNote,
   boardNotes,
   onDat,
   onBoard,
   onDisconnectDat,
+  onDisconnectTruckerTools,
   onDisconnectBoard,
 }: {
   sources: SourceStatus[];
   datLive: boolean;
   datNote: string;
+  truckerToolsLive: boolean;
+  truckerToolsNote: string;
   boardNotes: Record<string, string>;
   onDat: () => void;
   onBoard: (board: LoadBoard) => void;
   onDisconnectDat: () => void;
+  onDisconnectTruckerTools: () => void;
   onDisconnectBoard: (id: string) => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
@@ -38,6 +44,9 @@ export function LoadBoardsMenu({
   function statusFor(board: LoadBoard): BoardRowStatus {
     if (board.id === "dat") {
       return { live: datLive, label: datLive ? "Live" : "Not Connected", note: datNote };
+    }
+    if (board.id === "truckertools") {
+      return { live: truckerToolsLive, label: truckerToolsLive ? "Live" : "Not Connected", note: truckerToolsNote };
     }
     if (board.scoutId) {
       const source = sources.find((item) => item.id === board.scoutId);
@@ -142,7 +151,10 @@ export function LoadBoardsMenu({
                     {board.id === "dat" && datLive ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectDat}>Disconnect</button>
                     ) : null}
-                    {board.access === "login" && boardNotes[board.id] ? (
+                    {board.id === "truckertools" && truckerToolsLive ? (
+                      <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectTruckerTools}>Disconnect</button>
+                    ) : null}
+                    {board.access === "login" && board.id !== "truckertools" && boardNotes[board.id] ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={() => onDisconnectBoard(board.id)}>Disconnect</button>
                     ) : null}
                     {status.note ? <p className="small muted load-board-note">{status.note}</p> : null}

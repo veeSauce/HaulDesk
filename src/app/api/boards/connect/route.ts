@@ -1,5 +1,6 @@
 import { connectBoard } from "@/lib/board-session";
 import { loadBoardById } from "@/lib/load-boards";
+import { startTruckerToolsLogin } from "@/lib/trucker-tools-session";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,6 +18,10 @@ export async function POST(request: Request) {
     }
     if (!username || !password || password.length > 200) {
       return Response.json({ error: "Enter the board email or username and password." }, { status: 400, headers: { "cache-control": "private, no-store" } });
+    }
+    if (id === "truckertools") {
+      const status = await startTruckerToolsLogin(username, password);
+      return Response.json({ status }, { status: 202, headers: { "cache-control": "private, no-store" } });
     }
     const status = await connectBoard(id, username, password);
     return Response.json({ status }, { headers: { "cache-control": "private, no-store" } });

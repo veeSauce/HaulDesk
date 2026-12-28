@@ -158,8 +158,9 @@ export function originalPostingAction(load: { source?: string; sourceUrl?: strin
     "TQL Carrier Dashboard": "Open on TQL Carrier Dashboard ↗",
     "123Loadboard": "Open on 123Loadboard ↗",
     "DAT One": "Open on DAT One ↗",
+    "Trucker Tools": "Open on Trucker Tools ↗",
   };
-  const loginBoards = new Set(["TQL Carrier Dashboard", "123Loadboard", "DAT One"]);
+  const loginBoards = new Set(["TQL Carrier Dashboard", "123Loadboard", "DAT One", "Trucker Tools"]);
   return {
     href,
     label: labels[source] ?? (source ? `Open original load on ${source} ↗` : "Open original load ↗"),

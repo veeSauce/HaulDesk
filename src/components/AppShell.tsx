@@ -220,9 +220,16 @@ export function AppShell() {
   const [datPassword, setDatPassword] = useState("");
   const [datCode, setDatCode] = useState("");
   const [datToast, setDatToast] = useState("");
+  const [ttOpen, setTtOpen] = useState(false);
+  const [ttSync, setTtSync] = useState<DatSyncStatus | null>(null);
+  const [ttEmail, setTtEmail] = useState("");
+  const [ttPassword, setTtPassword] = useState("");
+  const [ttCode, setTtCode] = useState("");
+  const [ttTab, setTtTab] = useState<"signin" | "register">("signin");
   const [boardNotes, setBoardNotes] = useState<Record<string, string>>({});
   const [connectBoard, setConnectBoard] = useState<LoadBoard | null>(null);
   const datPhaseRef = useRef<string>("idle");
+  const ttPhaseRef = useRef<string>("idle");
   const datTwoFactorOpened = useRef(false);
   const [eldOpen, setEldOpen] = useState(false);
   const [eldConnector, setEldConnector] = useState<EldConnector | null>(null);
@@ -411,28 +418,110 @@ export function AppShell() {
     }
   }, [datCode]);
 
+  const loadTtSync = useCallback(async () => {
+    const res = await fetch("/api/trucker-tools/sync-status");
+    const data = await res.json();
+    if (res.ok && data.status) setTtSync(data.status);
+    return data.status as DatSyncStatus | undefined;
+  }, []);
+
+  const submitTtLogin = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const email = ttEmail.trim();
+    const password = ttPassword;
+    setTtPassword("");
+    setTtOpen(false);
+    setDatToast("");
+    setTtSync({
+      phase: "connecting",
+      pill: "Trucker Tools: Connecting…",
+      note: "Signing in to Trucker Tools.",
+      loadCount: 0,
+      needsCode: false,
+      connected: false,
+      busy: true,
+      browserAvailable: true,
+      updatedAt: new Date().toISOString(),
+    });
+    try {
+      const res = await fetch("/api/trucker-tools/connect-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start the Trucker Tools login.");
+      if (data.status) setTtSync(data.status);
+    } catch (err) {
+      setTtSync({
+        phase: "failed",
+        pill: "Trucker Tools: Auth Failed",
+        note: err instanceof Error ? err.message : "Could not start the Trucker Tools login.",
+        loadCount: 0,
+        needsCode: false,
+        connected: false,
+        busy: false,
+        browserAvailable: true,
+        updatedAt: new Date().toISOString(),
+      });
+      setTtOpen(true);
+    }
+  }, [ttEmail, ttPassword]);
+
+  const submitTtCode = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const code = ttCode.trim();
+    setTtCode("");
+    setTtOpen(false);
+    try {
+      const res = await fetch("/api/trucker-tools/connect-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not submit the verification code.");
+      if (data.status) setTtSync(data.status);
+    } catch (err) {
+      setDatToast(err instanceof Error ? err.message : "Could not submit the verification code.");
+      setTtOpen(true);
+    }
+  }, [ttCode]);
+
+  const disconnectTruckerTools = useCallback(async () => {
+    const res = await fetch("/api/trucker-tools/disconnect", { method: "POST" });
+    const data = await res.json();
+    if (res.ok && data.status) setTtSync(data.status);
+    setTtOpen(false);
+    setTtPassword("");
+    setTtCode("");
+    setTtEmail("");
+    await loadScout(true);
+  }, [loadScout]);
+
   const refreshLoads = useCallback(async () => {
+    const searchBody = {
+      origin,
+      destination: preferredDest,
+      equipment,
+      equipmentMode,
+      maxWeightLbs: weightCap.overallLbs,
+      pickupDate: dateStart,
+      dateStart,
+      dateEnd,
+      maxDeadhead: Number(maxDeadhead),
+      destDeadhead: Number(destDeadhead),
+      loadType,
+      lengthFt,
+      includeDeadhead,
+      searchBackHours,
+      minRatePerMile: Number(targetRpm),
+    };
     if (datSync?.connected) {
       const res = await fetch("/api/dat/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin,
-          destination: preferredDest,
-          equipment,
-          equipmentMode,
-          maxWeightLbs: weightCap.overallLbs,
-          pickupDate: dateStart,
-          dateStart,
-          dateEnd,
-          maxDeadhead: Number(maxDeadhead),
-          destDeadhead: Number(destDeadhead),
-          loadType,
-          lengthFt,
-          includeDeadhead,
-          searchBackHours,
-          minRatePerMile: Number(targetRpm),
-        }),
+        body: JSON.stringify(searchBody),
       });
       const data = await res.json();
       if (res.ok && data.status) setDatSync(data.status);
@@ -442,8 +531,22 @@ export function AppShell() {
         if (!status?.busy) break;
       }
     }
+    if (ttSync?.connected) {
+      const res = await fetch("/api/trucker-tools/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(searchBody),
+      });
+      const data = await res.json();
+      if (res.ok && data.status) setTtSync(data.status);
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const status = await loadTtSync();
+        if (!status?.busy) break;
+      }
+    }
     await loadScout(true, true);
-  }, [datSync?.connected, loadDatSync, loadScout, origin, preferredDest, equipment, equipmentMode, weightCap, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
+  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, origin, preferredDest, equipment, equipmentMode, weightCap, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -495,6 +598,7 @@ export function AppShell() {
     loadBilling();
     loadDatConnector();
     loadDatSync();
+    loadTtSync();
     loadPicks();
     fetch("/api/boards/status")
       .then((res) => res.json())
@@ -511,7 +615,7 @@ export function AppShell() {
 
   useEffect(() => {
     loadScout(true);
-    // Re-query public boards when DAT-aligned search fields change. DAT One itself is queried only on Scout Live Loads.
+    // Re-query public boards when DAT-aligned search fields change. DAT One and Trucker Tools are queried only on Scout Live Loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateStart, dateEnd, equipment, equipmentMode, weightCap, includeDeadhead]);
 
@@ -551,6 +655,36 @@ export function AppShell() {
       loadDatConnector().catch(() => undefined);
     }
   }, [datSync, loadScout, loadDatConnector]);
+
+  useEffect(() => {
+    const phase = ttSync?.phase;
+    if (phase !== "connecting" && phase !== "syncing") return;
+    let cancelled = false;
+    let checks = 0;
+    let timer = 0;
+    const tick = async () => {
+      if (cancelled || checks >= 50) return;
+      checks += 1;
+      await loadTtSync().catch(() => undefined);
+      if (!cancelled) timer = window.setTimeout(() => { tick().catch(() => undefined); }, 2000);
+    };
+    timer = window.setTimeout(() => { tick().catch(() => undefined); }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [ttSync?.phase, loadTtSync]);
+
+  useEffect(() => {
+    const phase = ttSync?.phase ?? "idle";
+    const previous = ttPhaseRef.current;
+    ttPhaseRef.current = phase;
+    if (phase === "needs_2fa" && previous !== "needs_2fa") setTtOpen(true);
+    if ((phase === "failed" || phase === "blocked") && previous !== phase) setTtOpen(true);
+    if (phase === "live" && previous !== "live" && previous !== "syncing") {
+      setDatToast("Connected to Trucker Tools. Click Scout Live Loads to search.");
+    }
+  }, [ttSync]);
 
   useEffect(() => {
     if (!datToast) return;
@@ -845,10 +979,18 @@ export function AppShell() {
             sources={scout?.sources ?? []}
             datLive={datPill.tone === "connected"}
             datNote={datSync?.note || datConnector?.note || "DAT One is not connected."}
+            truckerToolsLive={Boolean(ttSync?.connected)}
+            truckerToolsNote={ttSync?.note || "Trucker Tools is not connected."}
             boardNotes={boardNotes}
             onDat={() => setDatOpen(true)}
-            onBoard={(board) => setConnectBoard(board)}
+            onBoard={(board) => {
+              if (board.id === "truckertools") {
+                setTtTab("signin");
+                setTtOpen(true);
+              } else setConnectBoard(board);
+            }}
             onDisconnectDat={() => disconnectDat().catch(() => undefined)}
+            onDisconnectTruckerTools={() => disconnectTruckerTools().catch(() => undefined)}
             onDisconnectBoard={(id) => {
               fetch("/api/boards/disconnect", {
                 method: "POST",
@@ -863,6 +1005,7 @@ export function AppShell() {
             }}
           />
           {datPill.spinning ? <span className="dat-pill busy"><DatGear />{datPill.label}</span> : null}
+          {ttSync?.busy ? <span className="dat-pill busy"><DatGear />{ttSync.pill}</span> : null}
           <span className="header-updated">Last updated {fmtTime(scout?.fetchedAt)}</span>
           <button className="ghost plan-badge" onClick={() => setBillingOpen(true)}>
             {billing?.voiceEnabled ? "Base + Voice AI" : "Base Operations"}
@@ -907,11 +1050,11 @@ export function AppShell() {
                   <div className="grow">
                     <h2 style={{ margin: 0 }}>Live load scouting</h2>
                     <p className="muted small" style={{ margin: "4px 0 0" }}>
-                      Public boards plus DAT One when connected. Cached results stay labeled.
+                      Public boards plus DAT One and Trucker Tools when connected. Cached results stay labeled.
                     </p>
                   </div>
-                  <button className="primary" onClick={() => refreshLoads().catch(() => undefined)} disabled={scouting || datSync?.busy}>
-                    {scouting || datSync?.phase === "syncing" ? "Scouting…" : "Scout Live Loads"}
+                  <button className="primary" onClick={() => refreshLoads().catch(() => undefined)} disabled={scouting || datSync?.busy || ttSync?.busy}>
+                    {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" ? "Scouting…" : "Scout Live Loads"}
                   </button>
                 </div>
                 <div className="dat-search-bar">
@@ -1035,6 +1178,7 @@ export function AppShell() {
                       <option>TQL Carrier Dashboard</option>
                       <option>123Loadboard</option>
                       <option>DAT One</option>
+                      <option>Trucker Tools</option>
                     </select>
                   </label>
                 </div>
@@ -1541,6 +1685,86 @@ export function AppShell() {
           onClose={() => setConnectBoard(null)}
           onStatus={(note) => setBoardNotes((current) => ({ ...current, [connectBoard.id]: note }))}
         />
+      ) : null}
+
+      {ttOpen ? (
+        <div className="modal-backdrop" onClick={() => setTtOpen(false)}>
+          <div className="modal dat-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row">
+              <h2 style={{ margin: 0 }}>Connect Trucker Tools</h2>
+              <button className="ghost" onClick={() => setTtOpen(false)}>Close</button>
+            </div>
+            {ttSync?.phase === "needs_2fa" ? (
+              <form className="dat-login" onSubmit={submitTtCode}>
+                <p className="small muted">Trucker Tools needs a verification code to finish signing in. The code stays on the server for this login only.</p>
+                <label className="field">
+                  <span>Verification code</span>
+                  <input
+                    value={ttCode}
+                    onChange={(e) => setTtCode(e.target.value)}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    required
+                  />
+                </label>
+                <div className="row">
+                  <button className="primary" type="submit">Verify</button>
+                  <button className="ghost" type="button" onClick={() => setTtOpen(false)}>Cancel</button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="row board-tabs">
+                  <button type="button" className={ttTab === "signin" ? "primary" : "ghost"} onClick={() => setTtTab("signin")}>Sign In</button>
+                  <button type="button" className={ttTab === "register" ? "primary" : "ghost"} onClick={() => setTtTab("register")}>Register</button>
+                </div>
+                {ttTab === "signin" ? (
+                  <form className="dat-login" onSubmit={submitTtLogin}>
+                    <p className="small muted">
+                      Sign in with the Trucker Tools account. The password is used only for this server login and is not saved in the browser.
+                    </p>
+                    <label className="field">
+                      <span>Email / Username</span>
+                      <input
+                        value={ttEmail}
+                        onChange={(e) => setTtEmail(e.target.value)}
+                        autoComplete="username"
+                        autoFocus
+                        required
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Password</span>
+                      <input
+                        type="password"
+                        value={ttPassword}
+                        onChange={(e) => setTtPassword(e.target.value)}
+                        autoComplete="current-password"
+                        required
+                      />
+                    </label>
+                    <div className="row">
+                      <button className="primary" type="submit" disabled={ttSync?.busy}>Connect</button>
+                      {ttSync?.phase === "live" || ttSync?.phase === "blocked" || ttSync?.phase === "failed" ? (
+                        <button className="ghost" type="button" onClick={() => disconnectTruckerTools().catch(() => undefined)}>Disconnect</button>
+                      ) : null}
+                      <button className="ghost" type="button" onClick={() => setTtOpen(false)}>Cancel</button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="stack">
+                    <p className="small">Trucker Tools is free. Register on the official site, then come back to sign in.</p>
+                    <a className="primary button-link" href="https://bookaload.truckertools.com/signup" target="_blank" rel="noreferrer">
+                      Open Trucker Tools registration
+                    </a>
+                  </div>
+                )}
+              </>
+            )}
+            {ttSync?.note ? <p className="small">{ttSync.note}</p> : null}
+          </div>
+        </div>
       ) : null}
 
       {datOpen ? (

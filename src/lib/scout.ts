@@ -4,6 +4,7 @@ import { cleanCargoNote, parseLength, parsePostedLoadSize, trulosCargoNote } fro
 import { datConnectorStatus, fetchDatLoads, type DatApiSearch } from "@/lib/dat";
 import { applyDestinationPreference, parseDestination } from "@/lib/destination";
 import { datSessionLoads, datSessionPublic } from "@/lib/dat-session";
+import { truckerToolsSessionLoads, truckerToolsSessionPublic } from "@/lib/trucker-tools-session";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
@@ -478,7 +479,7 @@ function applyFallback(
   const loads = [...liveLoads];
   for (const status of nextStatuses) {
     if (status.ok) continue;
-    if (status.id === "dat" && status.badge === "NOT CONNECTED") continue;
+    if ((status.id === "dat" || status.id === "truckertools") && status.badge === "NOT CONNECTED") continue;
     const cachedLoads = (cached?.loads ?? []).filter(
       (load) => load.source.startsWith(status.board.split(" ")[0]) || load.source === status.board || sourceMatch(load.source, status.id),
     );
@@ -489,9 +490,9 @@ function applyFallback(
       status.withRate = cachedLoads.filter((l) => l.postedRate).length;
       status.fetchedAt = cached?.fetchedAt ?? status.fetchedAt;
       status.note = `${status.note} Showing last cached live snapshot from ${cached?.fetchedAt ?? "earlier run"}.`;
-    } else if (status.id === "dat") {
+    } else if (status.id === "dat" || status.id === "truckertools") {
       status.loads = 0;
-      status.note = `${status.note} No sample DAT loads are substituted.`;
+      status.note = `${status.note} No sample ${status.board} loads are substituted.`;
     } else {
       const sample = SAMPLE_LOADS.filter((load) => sourceMatch(load.source, status.id));
       for (const load of sample) loads.push({ ...load, sourceKind: "sample" });
@@ -509,7 +510,30 @@ function sourceMatch(source: string, id: string): boolean {
   if (id === "tql") return source.startsWith("TQL");
   if (id === "l123") return source === "123Loadboard";
   if (id === "dat") return source === "DAT One";
+  if (id === "truckertools") return source === "Trucker Tools";
   return false;
+}
+
+function fetchTruckerTools(): { loads: RawLoad[]; status: SourceStatus } {
+  const session = truckerToolsSessionPublic();
+  const loads = session.connected || session.phase === "syncing" ? truckerToolsSessionLoads() : [];
+  const status: SourceStatus = {
+    id: "truckertools",
+    board: "Trucker Tools",
+    url: "https://bookaload.truckertools.com/loads",
+    kind: session.connected ? "live" : "sample",
+    ok: session.connected,
+    loads: loads.length,
+    withRate: loads.filter((load) => load.postedRate).length,
+    fetchedAt: session.updatedAt,
+    note: session.note,
+    badge: session.connected ? "LIVE" : session.phase === "failed" || session.phase === "blocked" ? "AUTH FAILED" : "NOT CONNECTED",
+  };
+  if (!session.connected && session.phase === "idle") {
+    status.kind = "sample";
+    status.note = "Trucker Tools is not connected. Sign in from Load Boards.";
+  }
+  return { loads, status };
 }
 
 async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
@@ -633,7 +657,8 @@ export async function scoutLoads(options: {
   }, selectedEquipment);
   const classCapsKey = serializeClassCaps(weightCap.byClass);
   const datSession = datSessionPublic();
-  const key = `v9|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}`;
+  const truckerTools = truckerToolsSessionPublic();
+  const key = `v10|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
@@ -659,6 +684,7 @@ export async function scoutLoads(options: {
       cached.summary?.duplicatesMerged != null &&
       Array.isArray(cached.topPicks) &&
       cached.sources.some((source) => source.id === "dat") &&
+      cached.sources.some((source) => source.id === "truckertools") &&
       cached.cargoSchema === 1 &&
       cached.pickupSchema === 2 &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
@@ -695,8 +721,9 @@ export async function scoutLoads(options: {
         },
       ),
     ]);
-    const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads];
-    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status], cached);
+    const truckerToolsResult = fetchTruckerTools();
+    const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads, ...truckerToolsResult.loads];
+    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status], cached);
     const coverageStatus: SourceStatus = {
       id: "equip-sample",
       board: "Sample equipment coverage",

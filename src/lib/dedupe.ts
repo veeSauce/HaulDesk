@@ -1,7 +1,7 @@
 import { equipGroup } from "@/lib/score";
 import type { LoadRecord } from "@/lib/types";
 
-const SOURCE_ORDER = ["Trulos", "TQL Carrier Dashboard", "123Loadboard", "DAT One"];
+const SOURCE_ORDER = ["Trulos", "TQL Carrier Dashboard", "123Loadboard", "DAT One", "Trucker Tools"];
 
 const CITY_ALIASES: Record<string, string> = {
   "st louis": "saint louis",
