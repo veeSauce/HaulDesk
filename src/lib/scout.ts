@@ -2,6 +2,7 @@ import { EQUIPMENT_COVERAGE_LOADS } from "@/data/equipment-coverage";
 import { SAMPLE_LOADS } from "@/data/sample-loads";
 import { cleanCargoNote, parseLength, parsePostedLoadSize, trulosCargoNote } from "@/lib/cargo";
 import { datConnectorStatus, fetchDatLoads } from "@/lib/dat";
+import { datSessionLoads, datSessionPublic } from "@/lib/dat-session";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
@@ -500,11 +501,13 @@ function sourceMatch(source: string, id: string): boolean {
 
 async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const connector = await datConnectorStatus(false);
+  const session = datSessionPublic();
+  const sessionLoads = datSessionLoads();
   const status: SourceStatus = {
     id: "dat",
     board: "DAT One",
     url: "https://one.dat.com/",
-    kind: connector.configured ? "live" : "sample",
+    kind: connector.configured || session.connected ? "live" : "sample",
     ok: false,
     loads: 0,
     withRate: 0,
@@ -512,21 +515,51 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
     note: connector.note,
     badge: connector.badge,
   };
+  const loads: RawLoad[] = [];
+  if (session.connected) {
+    loads.push(...sessionLoads);
+    status.ok = true;
+    status.kind = "live";
+    status.badge = "LIVE";
+    status.note = session.note;
+  } else if (session.phase === "blocked" || session.phase === "failed") {
+    status.badge = "AUTH FAILED";
+    status.note = session.note;
+  } else if (session.busy || session.phase === "needs_2fa") {
+    status.note = session.note;
+  }
+  if (!connector.configured && !session.connected) {
+    if (session.phase === "idle") {
+      status.note = "DAT One is not connected. Sign in from Connect DAT One, or add DAT API credentials in App Secrets.";
+    }
+    return { loads, status };
+  }
   if (!connector.configured) {
-    status.note = "DAT One is not connected. Add DAT API credentials in App Secrets to merge live DAT loads into this board.";
-    return { loads: [], status };
+    status.loads = loads.length;
+    status.withRate = loads.filter((load) => load.postedRate).length;
+    status.fetchedAt = new Date().toISOString();
+    return { loads, status };
   }
   try {
-    const loads = await fetchDatLoads(city, state, equipment, pickupDate, mode, maxWeightLbs);
+    const apiLoads = await fetchDatLoads(city, state, equipment, pickupDate, mode, maxWeightLbs);
+    loads.push(...apiLoads);
     status.ok = true;
     status.kind = "live";
     status.badge = "LIVE";
     status.loads = loads.length;
     status.withRate = loads.filter((load) => load.postedRate).length;
     status.fetchedAt = new Date().toISOString();
-    status.note = "Live DAT One Freight Search results, normalized into the shared HaulDesk load schema.";
+    status.note = session.connected
+      ? `${session.note} DAT API results are merged with the signed-in dashboard loads.`
+      : "Live DAT One Freight Search results, normalized into the shared HaulDesk load schema.";
     return { loads, status };
   } catch (error) {
+    if (session.connected) {
+      status.loads = loads.length;
+      status.withRate = loads.filter((load) => load.postedRate).length;
+      status.note = `${session.note} DAT API fetch failed: ${error instanceof Error ? error.message : "unknown error"}`;
+      return { loads, status };
+    }
     status.ok = false;
     status.kind = "cached";
     status.badge = "AUTH FAILED";
@@ -558,7 +591,8 @@ export async function scoutLoads(options: {
     byClass: parseClassCaps(options.classCaps),
   }, selectedEquipment);
   const classCapsKey = serializeClassCaps(weightCap.byClass);
-  const key = `v8|${origin}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${pickupDate}`;
+  const datSession = datSessionPublic();
+  const key = `v8|${origin}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${pickupDate}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;

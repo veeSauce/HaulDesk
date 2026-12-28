@@ -31,6 +31,9 @@ export type LoadRecord = {
   allInRpm: number | null;
   broker: string;
   brokerEmail?: string;
+  brokerPhone?: string;
+  brokerMc?: string;
+  brokerDot?: string;
   seenOn?: string[];
   alsoOn?: string[];
   qualityScore: number;

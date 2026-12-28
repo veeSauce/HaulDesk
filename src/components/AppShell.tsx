@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   browserSpeechAvailable,
   recordClip,
@@ -78,11 +78,35 @@ function Badge({ kind }: { kind: string }) {
   return <span className={`badge ${cls}`}>{kind}</span>;
 }
 
-function datHeaderState(connector: DatConnector | null, scoutBadge?: string) {
+type DatSyncStatus = {
+  phase: "idle" | "connecting" | "needs_2fa" | "syncing" | "live" | "blocked" | "failed";
+  pill: string;
+  note: string;
+  loadCount: number;
+  needsCode: boolean;
+  connected: boolean;
+  busy: boolean;
+  browserAvailable: boolean;
+  updatedAt: string;
+};
+
+function datHeaderState(connector: DatConnector | null, scoutBadge: string | undefined, sync: DatSyncStatus | null) {
+  if (sync && sync.phase !== "idle") {
+    const tone = sync.phase === "live" ? "connected" : sync.phase === "failed" || sync.phase === "blocked" ? "auth-failed" : sync.busy || sync.phase === "needs_2fa" ? "busy" : "not-connected";
+    return { label: sync.pill, tone, spinning: sync.busy };
+  }
   const badge = (connector?.badge || scoutBadge || "NOT CONNECTED").toUpperCase();
-  if (badge === "LIVE" || connector?.connected) return { label: "DAT One: Connected", tone: "connected" };
-  if (badge === "AUTH FAILED") return { label: "DAT One: Auth Failed", tone: "auth-failed" };
-  return { label: "DAT One: Not Connected", tone: "not-connected" };
+  if (badge === "LIVE" || connector?.connected) return { label: "DAT One: Connected", tone: "connected", spinning: false };
+  if (badge === "AUTH FAILED") return { label: "DAT One: Auth Failed", tone: "auth-failed", spinning: false };
+  return { label: "DAT One: Not Connected", tone: "not-connected", spinning: false };
+}
+
+function DatGear() {
+  return (
+    <svg className="dat-gear" viewBox="0 0 24 24" aria-hidden="true">
+      <path fill="currentColor" d="M19.4 13a7.8 7.8 0 0 0 .1-2l2-1.5-2-3.5-2.4 1a7.7 7.7 0 0 0-1.7-1L15 3h-6l-.4 2.9a7.7 7.7 0 0 0-1.7 1l-2.4-1-2 3.5 2 1.5a7.8 7.8 0 0 0 .1 2l-2 1.5 2 3.5 2.4-1a7.7 7.7 0 0 0 1.7 1L9 21h6l.4-2.9a7.7 7.7 0 0 0 1.7-1l2.4 1 2-3.5-2-1.5ZM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5Z" />
+    </svg>
+  );
 }
 
 type DatConnector = {
@@ -172,6 +196,13 @@ export function AppShell() {
   const [datConnector, setDatConnector] = useState<DatConnector | null>(null);
   const [datTesting, setDatTesting] = useState(false);
   const [datTestNote, setDatTestNote] = useState("");
+  const [datSync, setDatSync] = useState<DatSyncStatus | null>(null);
+  const [datEmail, setDatEmail] = useState("");
+  const [datPassword, setDatPassword] = useState("");
+  const [datCode, setDatCode] = useState("");
+  const [datToast, setDatToast] = useState("");
+  const datPhaseRef = useRef<string>("idle");
+  const datTwoFactorOpened = useRef(false);
   const [eldOpen, setEldOpen] = useState(false);
   const [eldConnector, setEldConnector] = useState<EldConnector | null>(null);
   const [eldProvider, setEldProvider] = useState<EldConnector["provider"]>("motive");
@@ -281,6 +312,102 @@ export function AppShell() {
     }
   }, []);
 
+  const loadDatSync = useCallback(async () => {
+    const res = await fetch("/api/dat/sync-status");
+    const data = await res.json();
+    if (res.ok && data.status) setDatSync(data.status);
+    return data.status as DatSyncStatus | undefined;
+  }, []);
+
+  const submitDatLogin = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const email = datEmail.trim();
+    const password = datPassword;
+    setDatPassword("");
+    setDatOpen(false);
+    setDatToast("");
+    setDatSync({
+      phase: "connecting",
+      pill: "DAT One: Connecting…",
+      note: "Signing in to DAT One.",
+      loadCount: 0,
+      needsCode: false,
+      connected: false,
+      busy: true,
+      browserAvailable: true,
+      updatedAt: new Date().toISOString(),
+    });
+    try {
+      const res = await fetch("/api/dat/connect-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start the DAT One login.");
+      if (data.status) setDatSync(data.status);
+    } catch (err) {
+      setDatSync({
+        phase: "failed",
+        pill: "DAT One: Auth Failed",
+        note: err instanceof Error ? err.message : "Could not start the DAT One login.",
+        loadCount: 0,
+        needsCode: false,
+        connected: false,
+        busy: false,
+        browserAvailable: true,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }, [datEmail, datPassword]);
+
+  const submitDatCode = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const code = datCode.trim();
+    setDatCode("");
+    setDatOpen(false);
+    try {
+      const res = await fetch("/api/dat/connect-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not submit the verification code.");
+      if (data.status) setDatSync(data.status);
+    } catch (err) {
+      setDatTestNote(err instanceof Error ? err.message : "Could not submit the verification code.");
+      setDatOpen(true);
+    }
+  }, [datCode]);
+
+  const refreshLoads = useCallback(async () => {
+    if (datSync?.connected) {
+      const res = await fetch("/api/dat/refresh", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.status) setDatSync(data.status);
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const status = await loadDatSync();
+        if (!status?.busy) break;
+      }
+    }
+    await loadScout(true);
+  }, [datSync?.connected, loadDatSync, loadScout]);
+
+  const disconnectDat = useCallback(async () => {
+    const res = await fetch("/api/dat/disconnect", { method: "POST" });
+    const data = await res.json();
+    if (res.ok && data.status) setDatSync(data.status);
+    setDatOpen(false);
+    setDatToast("");
+    setDatPassword("");
+    setDatCode("");
+    setDatEmail("");
+    await loadDatConnector();
+    await loadScout(true);
+  }, [loadDatConnector, loadScout]);
+
   const saveEldSettings = useCallback(async () => {
     setEldTestNote("");
     const res = await fetch("/api/connectors/eld", {
@@ -317,6 +444,7 @@ export function AppShell() {
     loadFleet();
     loadBilling();
     loadDatConnector();
+    loadDatSync();
     loadPicks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -333,6 +461,43 @@ export function AppShell() {
     }, 8000);
     return () => clearInterval(id);
   }, [loadFleet]);
+
+  useEffect(() => {
+    const phase = datSync?.phase;
+    if (phase !== "connecting" && phase !== "syncing") return;
+    let cancelled = false;
+    let checks = 0;
+    let timer = 0;
+    const tick = async () => {
+      if (cancelled || checks >= 40) return;
+      checks += 1;
+      await loadDatSync().catch(() => undefined);
+      if (!cancelled) timer = window.setTimeout(() => { tick().catch(() => undefined); }, 2000);
+    };
+    timer = window.setTimeout(() => { tick().catch(() => undefined); }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [datSync?.phase, loadDatSync]);
+
+  useEffect(() => {
+    const phase = datSync?.phase ?? "idle";
+    const previous = datPhaseRef.current;
+    datPhaseRef.current = phase;
+    if (phase === "needs_2fa" && previous !== "needs_2fa") setDatOpen(true);
+    if (phase === "live" && previous !== "live") {
+      setDatToast(`Connected to DAT One — ${datSync?.loadCount ?? 0} loads synced`);
+      loadScout(true).catch(() => undefined);
+      loadDatConnector().catch(() => undefined);
+    }
+  }, [datSync, loadScout, loadDatConnector]);
+
+  useEffect(() => {
+    if (!datToast) return;
+    const id = setTimeout(() => setDatToast(""), 6000);
+    return () => clearTimeout(id);
+  }, [datToast]);
 
   useEffect(() => {
     if (!agentOpen) return;
@@ -380,7 +545,7 @@ export function AppShell() {
       : (scout?.loads ?? []).filter((l) => l.postedRate)
   ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)).slice(0, 5);
   const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
-  const datPill = datHeaderState(datConnector, datScoutBadge);
+  const datPill = datHeaderState(datConnector, datScoutBadge, datSync);
   const driver = fleet.find((d) => d.id === selectedDriver) ?? fleet[0];
   const concerns = fleet.flatMap((d) => d.concerns.filter((c) => c.severity !== "info"));
   const atRisk = fleet.filter((d) => d.etaStatus === "At Risk" || d.etaStatus === "Delayed").length;
@@ -604,8 +769,9 @@ export function AppShell() {
             type="button"
             className={`dat-pill ${datPill.tone}`}
             onClick={() => setDatOpen(true)}
-            title="Open DAT One connection setup"
+            title={datSync?.note || "Open DAT One connection setup"}
           >
+            {datPill.spinning ? <DatGear /> : null}
             {datPill.label}
           </button>
           <span className="header-updated">Last updated {fmtTime(scout?.fetchedAt)}</span>
@@ -655,8 +821,8 @@ export function AppShell() {
                       Public boards plus DAT One when connected. Cached results stay labeled.
                     </p>
                   </div>
-                  <button className="primary" onClick={() => loadScout(true)} disabled={scouting}>
-                    {scouting ? "Scouting…" : "Scout Live Loads"}
+                  <button className="primary" onClick={() => refreshLoads().catch(() => undefined)} disabled={scouting || datSync?.busy}>
+                    {scouting || datSync?.busy ? "Scouting…" : "Scout Live Loads"}
                   </button>
                 </div>
                 <div className="filters scout-filters">
@@ -929,7 +1095,14 @@ export function AppShell() {
                           <td>{load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}` : "—"}</td>
                           <td>{load.deadheadMiles ?? "—"}</td>
                           <td>{load.loadedMiles ?? "—"}</td>
-                          <td>{load.broker}</td>
+                          <td>
+                            {load.broker}
+                            {load.brokerPhone || load.brokerMc || load.brokerDot ? (
+                              <span className="cargo-detail">
+                                {[load.brokerPhone, load.brokerMc ? `MC ${load.brokerMc}` : "", load.brokerDot ? `DOT ${load.brokerDot}` : ""].filter(Boolean).join(" · ")}
+                              </span>
+                            ) : null}
+                          </td>
                           <td>
                             {load.source} <Badge kind={load.sourceKind} />
                             {load.alsoOn?.length ? <span className="also-on">Also on {load.alsoOn.join(", ")}</span> : null}
@@ -1218,32 +1391,78 @@ export function AppShell() {
         </div>
       ) : null}
 
+      {datToast ? <div className="dat-toast" role="status">{datToast}</div> : null}
+
       {datOpen ? (
         <div className="modal-backdrop" onClick={() => setDatOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal dat-modal" onClick={(e) => e.stopPropagation()}>
             <div className="row">
               <h2 style={{ margin: 0 }}>Connect DAT One</h2>
               <button className="ghost" onClick={() => setDatOpen(false)}>Close</button>
             </div>
-            <p className="small muted">
-              DAT credentials stay on the server. Add them in App Secrets; this screen never asks for a key or password.
-            </p>
-            <div className="row" style={{ margin: "10px 0" }}>
-              <Badge kind={datConnector?.badge || "NOT CONNECTED"} />
-              <span className="small muted">{datConnector?.note}</span>
-            </div>
-            <ul className="small">
-              <li>Set <span className="mono">DAT_API_KEY</span>, or both <span className="mono">DAT_CLIENT_ID</span> and <span className="mono">DAT_CLIENT_SECRET</span>.</li>
-              <li>Optional: <span className="mono">DAT_USER_EMAIL</span> when DAT requires a user token.</li>
-              <li>After the secrets are saved, use Test Connection. Live DAT loads then merge into All sources, the unified table, summary counts, and AI Top Picks.</li>
-            </ul>
-            <div className="row">
-              <button className="primary" onClick={testDatConnection} disabled={datTesting}>
-                {datTesting ? "Testing…" : "Test Connection"}
-              </button>
-              <button className="ghost" onClick={() => setDatOpen(false)}>Done</button>
-            </div>
-            {datTestNote ? <p className="small">{datTestNote}</p> : null}
+            {datSync?.phase === "needs_2fa" ? (
+              <form className="dat-login" onSubmit={submitDatCode}>
+                <p className="small muted">DAT One needs a verification code to finish signing in. The code stays on the server for this login only.</p>
+                <label className="field">
+                  <span>Verification code</span>
+                  <input
+                    value={datCode}
+                    onChange={(e) => setDatCode(e.target.value)}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    required
+                  />
+                </label>
+                <div className="row">
+                  <button className="primary" type="submit">Verify</button>
+                  <button className="ghost" type="button" onClick={() => setDatOpen(false)}>Cancel</button>
+                </div>
+              </form>
+            ) : (
+              <form className="dat-login" onSubmit={submitDatLogin}>
+                <p className="small muted">
+                  Sign in with the DAT One account. The password is used only for this server login and is not saved in the browser.
+                </p>
+                <label className="field">
+                  <span>Email / Username</span>
+                  <input
+                    value={datEmail}
+                    onChange={(e) => setDatEmail(e.target.value)}
+                    autoComplete="username"
+                    autoFocus
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>Password</span>
+                  <input
+                    type="password"
+                    value={datPassword}
+                    onChange={(e) => setDatPassword(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                  />
+                </label>
+                <div className="row">
+                  <button className="primary" type="submit" disabled={datSync?.busy}>Connect</button>
+                  {datSync?.phase === "live" || datSync?.phase === "blocked" || datSync?.phase === "failed" ? (
+                    <button className="ghost" type="button" onClick={() => disconnectDat().catch(() => undefined)}>Disconnect</button>
+                  ) : null}
+                  <button className="ghost" type="button" onClick={() => setDatOpen(false)}>Cancel</button>
+                </div>
+              </form>
+            )}
+            {datSync?.note ? <p className="small">{datSync.note}</p> : null}
+            {datConnector?.configured ? (
+              <div className="dat-api-note">
+                <p className="small muted">DAT API secrets are configured. Test Connection still checks that API mode.</p>
+                <button className="ghost" type="button" onClick={testDatConnection} disabled={datTesting}>
+                  {datTesting ? "Testing…" : "Test Connection"}
+                </button>
+                {datTestNote ? <p className="small">{datTestNote}</p> : null}
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}

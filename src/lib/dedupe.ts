@@ -169,6 +169,9 @@ function fillFrom(keep: LoadRecord, other: LoadRecord): LoadRecord {
   }
   if (!realBroker(next.broker) && realBroker(other.broker)) next.broker = other.broker;
   if (!next.brokerEmail && other.brokerEmail) next.brokerEmail = other.brokerEmail;
+  if (!next.brokerPhone && other.brokerPhone) next.brokerPhone = other.brokerPhone;
+  if (!next.brokerMc && other.brokerMc) next.brokerMc = other.brokerMc;
+  if (!next.brokerDot && other.brokerDot) next.brokerDot = other.brokerDot;
   if (next.loadedMiles == null && other.loadedMiles != null) {
     next.loadedMiles = other.loadedMiles;
     next.loadedMilesBasis = other.loadedMilesBasis;

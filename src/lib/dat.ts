@@ -27,6 +27,9 @@ export type DatRawLoad = {
   rateNote: string;
   broker: string;
   brokerEmail?: string;
+  brokerPhone?: string;
+  brokerMc?: string;
+  brokerDot?: string;
 };
 
 export type DatConnectorStatus = {
