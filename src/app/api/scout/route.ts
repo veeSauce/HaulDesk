@@ -13,8 +13,10 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const refresh = url.searchParams.get("refresh") === "1";
   const origin = (url.searchParams.get("origin") ?? "Chicago, IL").slice(0, 60);
-  const equipment = (url.searchParams.get("equipment") ?? "V").slice(0, 40);
+  const equipment = (url.searchParams.get("equipment") ?? "V").slice(0, 60);
   const equipmentMode = (url.searchParams.get("equipmentMode") ?? "all").slice(0, 8);
+  const maxWeightLbs = url.searchParams.get("maxWeightLbs");
+  const classCaps = (url.searchParams.get("classCaps") ?? "").slice(0, 80);
   const targetRpm = clamp(Number(url.searchParams.get("targetRpm") ?? "2.25"), 0.5, 8, 2.25);
   const maxDeadhead = clamp(Number(url.searchParams.get("maxDeadhead") ?? "100"), 10, 400, 100);
   const pickupRaw = (url.searchParams.get("pickupDate") ?? "").slice(0, 10);
@@ -28,14 +30,16 @@ export async function GET(request: Request) {
         (cached.pickupDate || "") === pickupDate &&
         cached.equipment === equipment &&
         (cached.equipmentMode || "all") === equipmentMode &&
+        (cached.maxWeightLbs ?? null) === (maxWeightLbs ? Number(maxWeightLbs) : null) &&
+        (cached.classCaps || "") === classCaps &&
         cached.cargoSchema === 1 &&
         cached.pickupSchema === 1 &&
-        cached.equipmentSchema === 3
+        cached.equipmentSchema === 4
       ) {
         return Response.json(cached, { headers: { "cache-control": "no-store" } });
       }
     }
-    const result = await scoutLoads({ origin, equipment, equipmentMode, targetRpm, maxDeadhead, pickupDate, refresh: true });
+    const result = await scoutLoads({ origin, equipment, equipmentMode, maxWeightLbs, classCaps, targetRpm, maxDeadhead, pickupDate, refresh: true });
     const live = result.sources.filter((s) => s.kind === "live" && s.ok).map((s) => s.board);
     await logEvent(
       "scout",

@@ -15,7 +15,7 @@ export function equipMatch(group: string, target: string): number {
   const t = target.toLowerCase();
   if (t === "any" || t === "all") return 1;
   const codes = target.split(/[,\s|+]+/).map((part) => part.trim().toUpperCase()).filter(Boolean);
-  if (codes.length && codes.every((code) => /^[VFRSNCDKBZOT]$/.test(code))) {
+  if (codes.length && codes.every((code) => /^(?:[VFRSNCDKBZOT]|SB)$/.test(code))) {
     const groupClasses: Record<string, string[]> = {
       van: ["V", "S"],
       van_or_reefer: ["V", "R"],
@@ -23,7 +23,7 @@ export function equipMatch(group: string, target: string): number {
       flatbed: ["F", "D", "K", "N"],
       power_only: ["O"],
       hopper: ["B"],
-      other: ["O", "T", "C", "Z"],
+      other: ["O", "T", "C", "Z", "SB"],
     };
     const classes = groupClasses[group] ?? ["O"];
     if (codes.some((code) => classes.includes(code))) return 1;

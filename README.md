@@ -4,8 +4,9 @@ Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and 
 
 - Live public load scouting from Trulos, TQL guest search, 123Loadboard previews, and DAT One when `DAT_API_KEY` or `DAT_CLIENT_ID` + `DAT_CLIENT_SECRET` are set in App Secrets
 - Cross-platform duplicate merge across those boards, keeping the richest record and listing every source on `seenOn` / `alsoOn`
-- Dispatcher Equipment filter is a DAT One class picker with ALL/ONLY, multi-select codes V F R S N C D K B Z O T, and each class max payload. Scouted loads and Top 5 keep only matching classes whose posted weight fits that class. Sample coverage lanes are labeled sample.
+- Dispatcher Equipment filter is a DAT One class picker with ALL/ONLY, multi-select codes V F R S SB N C D K B Z O T, and each class max payload. Box Truck (`SB`) is its own option with a 10,000 lb default max. A Max Load Weight / Remaining Capacity cap can lower the legal max; scouted loads and Top 5 keep only matching classes whose posted weight fits the effective cap. Sample coverage lanes, including partials and box trucks, are labeled sample.
 - Active Assigned Loads stays collapsed on the Dispatcher tab until the header is opened. Pick stays on Scouted Loads and AI-Scored Top 5 Picks.
+- The Pick modal shows the original board posting link. TQL, 123Loadboard, and DAT One note that board login is required for broker contact or booking. Sample loads with no board URL are labeled sample.
 - Dispatcher cargo column shows Full or Partial only when the board provides it, otherwise Not listed, plus posted weight against the equipment capacity, length, and commodity notes
 - Pickup date filter keeps only loads on or after the selected date, including year-less board dates resolved against the current year
 - AI Agent chat and voice live in a right-edge drawer that stays collapsed until opened

@@ -273,28 +273,36 @@ async function authorizedFreight(path: string, token: string, init: RequestInit 
   });
 }
 
-async function searchBodies(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all") {
+async function searchBodies(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null) {
   const codes = parseEquipmentSelection(equipment);
+  const classes = codes.filter((code) => code !== "SB");
+  const types = codes.includes("SB") ? (mode === "only" ? codes : ["SB", ...classes]) : (mode === "only" ? codes : []);
   const availability = pickupDate
     ? { earliestWhen: `${pickupDate}T00:00:00.000Z` }
     : undefined;
+  const weight = maxWeightLbs != null && maxWeightLbs > 0 ? { maxWeightPounds: maxWeightLbs, maxWeightLbs } : {};
   const flat = {
     origin: { city, stateProvince: state, country: "US" },
     equipmentType: codes[0],
-    equipmentClasses: codes,
+    equipmentClasses: classes,
+    equipmentTypes: types.length ? types : codes,
     equipmentMode: mode,
     maxAgeMinutes: 1440,
+    ...weight,
     ...(pickupDate ? { availability, pickupDate } : {}),
   };
   const criteria = {
     criteria: {
       lane: {
         assetType: "SHIPMENT",
-        equipment: mode === "only" ? { types: codes, classes: codes } : { classes: codes },
+        equipment: mode === "only" || codes.includes("SB")
+          ? { types: types.length ? types : codes, classes }
+          : { classes },
         origin: { place: { city, stateProv: state, country: "US" } },
       },
       maxAgeMinutes: 1440,
       maxOriginDeadheadMiles: 150,
+      ...weight,
       ...(availability ? { availability } : {}),
     },
   };
@@ -307,11 +315,12 @@ export async function fetchDatLoads(
   equipment: string,
   pickupDate?: string,
   mode: EquipmentMode = "all",
+  maxWeightLbs?: number | null,
 ): Promise<DatRawLoad[]> {
   const token = await getDatAccessToken();
   let payload: unknown = null;
   let lastStatus = 0;
-  for (const body of await searchBodies(city, state, equipment, pickupDate, mode)) {
+  for (const body of await searchBodies(city, state, equipment, pickupDate, mode, maxWeightLbs)) {
     const response = await authorizedFreight("/search/v3/asset-queries", token, {
       method: "POST",
       body: JSON.stringify(body),

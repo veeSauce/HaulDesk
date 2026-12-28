@@ -17,13 +17,16 @@ import { SentEmailModal } from "@/components/SentEmailModal";
 import type { PickedLoad } from "@/lib/pick-email";
 import { cargoDetailLines, formatLoadSize } from "@/lib/cargo";
 import {
+  EMPTY_WEIGHT_CAP,
   compactWeightLabel,
   formatWeightCapacity,
   loadPassesEquipmentFilter,
   parseEquipmentSelection,
+  serializeClassCaps,
   serializeEquipmentSelection,
   type EquipmentClassCode,
   type EquipmentMode,
+  type WeightCap,
 } from "@/lib/equipment";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
@@ -134,6 +137,7 @@ export function AppShell() {
   const [pickupDate, setPickupDate] = useState("");
   const [equipmentCodes, setEquipmentCodes] = useState<EquipmentClassCode[]>(["V"]);
   const [equipmentMode, setEquipmentMode] = useState<EquipmentMode>("all");
+  const [weightCap, setWeightCap] = useState<WeightCap>(EMPTY_WEIGHT_CAP);
   const [assignedOpen, setAssignedOpen] = useState(false);
   const equipment = serializeEquipmentSelection(equipmentCodes);
   const [targetRpm, setTargetRpm] = useState("2.25");
@@ -221,6 +225,9 @@ export function AppShell() {
         pickupDate,
         refresh: refresh ? "1" : "0",
       });
+      if (weightCap.overallLbs != null) params.set("maxWeightLbs", String(weightCap.overallLbs));
+      const classCaps = serializeClassCaps(weightCap.byClass);
+      if (classCaps) params.set("classCaps", classCaps);
       const res = await fetch(`/api/scout?${params}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scout failed");
@@ -231,7 +238,7 @@ export function AppShell() {
     } finally {
       setScouting(false);
     }
-  }, [origin, equipment, equipmentMode, targetRpm, maxDeadhead, pickupDate, loadDatConnector]);
+  }, [origin, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, pickupDate, loadDatConnector]);
 
   const loadFleet = useCallback(async () => {
     const res = await fetch("/api/fleet");
@@ -318,7 +325,7 @@ export function AppShell() {
     loadScout(true);
     // Re-query boards when pickup date or equipment selection changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pickupDate, equipment, equipmentMode]);
+  }, [pickupDate, equipment, equipmentMode, weightCap]);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -350,7 +357,7 @@ export function AppShell() {
     const rows = destinationView.loads;
     return rows.filter((load) => {
       if (filterOrigin && !`${load.originCity} ${load.originState}`.toLowerCase().includes(filterOrigin.toLowerCase())) return false;
-      if (!loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode)) return false;
+      if (!loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)) return false;
       if (filterEquip !== "all" && load.equipmentClass !== filterEquip && load.equipmentGroup !== filterEquip) return false;
       if (filterRpm && (load.allInRpm ?? 0) < Number(filterRpm)) return false;
       if (filterDh && (load.deadheadMiles ?? 9999) > Number(filterDh)) return false;
@@ -364,14 +371,14 @@ export function AppShell() {
       }
       return true;
     });
-  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search, equipmentCodes, equipmentMode]);
+  }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, search, equipmentCodes, equipmentMode, weightCap]);
 
   const topPicks = ((preferredDest.trim() && !destinationView.error) || pickupDate
     ? loads.filter((l) => l.postedRate)
     : scout?.topPicks?.length
       ? filterLoadsByPickupDate(scout.topPicks, pickupDate, scout.fetchedAt)
       : (scout?.loads ?? []).filter((l) => l.postedRate)
-  ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode)).slice(0, 5);
+  ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)).slice(0, 5);
   const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
   const datPill = datHeaderState(datConnector, datScoutBadge);
   const driver = fleet.find((d) => d.id === selectedDriver) ?? fleet[0];
@@ -675,9 +682,11 @@ export function AppShell() {
                     <EquipmentPicker
                       codes={equipmentCodes}
                       mode={equipmentMode}
-                      onApply={(codes, mode) => {
+                      cap={weightCap}
+                      onApply={(codes, mode, cap) => {
                         setEquipmentCodes(parseEquipmentSelection(serializeEquipmentSelection(codes)));
                         setEquipmentMode(mode);
+                        setWeightCap(cap);
                       }}
                     />
                   </label>
@@ -797,7 +806,7 @@ export function AppShell() {
                         {load.destMatch ? <span className="dest-match">{load.destMatch.label}</span> : null}
                       </div>
                       <b className="pick-price">{load.postedRate != null ? fmtTotalPrice(load.postedRate) : "Rate not posted"}</b>
-                      <span className="pick-weight">{compactWeightLabel(load, equipmentCodes, equipmentMode)}</span>
+                      <span className="pick-weight">{compactWeightLabel(load, equipmentCodes, equipmentMode, weightCap)}</span>
                       <span className="pick-miles">{mileageBreakdown(load)}</span>
                       <span className="small muted pick-broker">{load.broker}</span>
                       <span className="pick-score">Score {load.qualityScore}</span>
@@ -861,6 +870,7 @@ export function AppShell() {
                     <option value="F">F · Flatbeds</option>
                     <option value="R">R · Reefers</option>
                     <option value="S">S · Specialized Vans</option>
+                    <option value="SB">SB · Box Trucks</option>
                     <option value="N">N · Conestoga</option>
                     <option value="C">C · Containers</option>
                     <option value="D">D · Standard Decks</option>
@@ -910,7 +920,7 @@ export function AppShell() {
                           <td>{load.equipmentCode ? `${load.equipmentCode} · ` : ""}{load.equipmentSubtype || load.equipment}</td>
                           <td className="cargo-cell">
                             <strong>{formatLoadSize(load.loadSize)}</strong>
-                            <span className="cargo-detail">{formatWeightCapacity(load, equipmentCodes, equipmentMode)}</span>
+                            <span className="cargo-detail">{formatWeightCapacity(load, equipmentCodes, equipmentMode, weightCap)}</span>
                             {cargoDetailLines({ ...load, weightLbs: null }).map((line) => (
                               <span className="cargo-detail" key={line} title={line}>{line}</span>
                             ))}

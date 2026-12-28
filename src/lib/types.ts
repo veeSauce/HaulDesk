@@ -68,6 +68,8 @@ export type ScoutResult = {
   maxDeadhead: number;
   pickupDate?: string;
   equipmentMode?: "all" | "only";
+  maxWeightLbs?: number | null;
+  classCaps?: string;
   cargoSchema?: number;
   pickupSchema?: number;
   equipmentSchema?: number;

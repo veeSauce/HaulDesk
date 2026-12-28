@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { SAMPLE_DISPATCHER_PROFILE, buildPickEmail, mailtoHref, type DispatcherProfile, type PickRecipientMode } from "@/lib/pick-email";
+import { SAMPLE_DISPATCHER_PROFILE, buildPickEmail, mailtoHref, originalPostingAction, type DispatcherProfile, type PickRecipientMode } from "@/lib/pick-email";
 import type { LiveDriver, LoadRecord } from "@/lib/types";
 
 const emptyProfile = (): DispatcherProfile => ({ ...SAMPLE_DISPATCHER_PROFILE });
@@ -39,6 +39,7 @@ export function PickEmailModal({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [mailto, setMailto] = useState("");
+  const posting = originalPostingAction(load);
 
   useEffect(() => {
     Promise.all([
@@ -179,6 +180,17 @@ export function PickEmailModal({
             </p>
           </div>
           <button className="ghost" onClick={onClose}>Close</button>
+        </div>
+
+        <div className="source posting-link">
+          <strong>Original load posting</strong>
+          <div className="row" style={{ marginTop: 8 }}>
+            {posting.href ? (
+              <a className="button-link" href={posting.href} target="_blank" rel="noreferrer">{posting.label}</a>
+            ) : null}
+            {posting.loginNote ? <span className="small muted">{posting.loginNote}</span> : null}
+          </div>
+          {posting.sampleNote ? <p className="small muted" style={{ margin: "8px 0 0" }}>{posting.sampleNote}</p> : null}
         </div>
 
         <div className="source" style={{ marginTop: 12 }}>

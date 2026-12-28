@@ -135,6 +135,41 @@ export function buildPickEmail(
   return { subject, body };
 }
 
+export function safeHttpUrl(value: string | null | undefined): string {
+  const raw = String(value ?? "").trim();
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function originalPostingAction(load: { source?: string; sourceUrl?: string; sourceKind?: string }): {
+  href: string;
+  label: string;
+  loginNote: string;
+  sampleNote: string;
+} {
+  const source = String(load.source ?? "");
+  const href = safeHttpUrl(load.sourceUrl);
+  const labels: Record<string, string> = {
+    Trulos: "Open original load on Trulos ↗",
+    "TQL Carrier Dashboard": "Open on TQL Carrier Dashboard ↗",
+    "123Loadboard": "Open on 123Loadboard ↗",
+    "DAT One": "Open on DAT One ↗",
+  };
+  const loginBoards = new Set(["TQL Carrier Dashboard", "123Loadboard", "DAT One"]);
+  return {
+    href,
+    label: labels[source] ?? (source ? `Open original load on ${source} ↗` : "Open original load ↗"),
+    loginNote: loginBoards.has(source) ? "Board login required for broker contact / booking" : "",
+    sampleNote: load.sourceKind === "sample"
+      ? (href ? "Sample load — not a live posting." : "Sample load — no original board posting.")
+      : (!href ? "No original board posting URL is available." : ""),
+  };
+}
+
 export function mailtoHref(to: string, subject: string, body: string): string {
   const params = new URLSearchParams({ subject, body });
   return `mailto:${encodeURIComponent(to)}?${params.toString()}`;
