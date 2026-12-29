@@ -536,8 +536,8 @@ export function AppShell() {
     if (extensionConnectedRef.current) {
       const live = extensionStatusRef.current;
       const boards = [
-        live?.truckerToolsLive ? "truckertools" : "",
-        live?.datLive ? "dat" : "",
+        live?.truckerToolsOpen || live?.truckerToolsLive ? "truckertools" : "",
+        live?.datOpen || live?.datLive ? "dat" : "",
       ].filter(Boolean);
       const labels = equipmentLabelsForBoards(equipmentCodes);
       try {
@@ -548,12 +548,16 @@ export function AppShell() {
             ...labels,
           });
           const sources = [
-            live?.datLive ? "DAT One" : "",
-            live?.truckerToolsLive ? "Trucker Tools" : "",
+            boards.includes("dat") ? "DAT One" : "",
+            boards.includes("truckertools") ? "Trucker Tools" : "",
           ].filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools");
           await syncExtensionLoads(Array.isArray(result.loads) ? result.loads : [], sources);
+          const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
+          if (result.error) setDatToast(result.error);
+          else if (notes.length) setDatToast(notes.join(" "));
         } else {
           await syncExtensionLoads([], ["DAT One", "Trucker Tools"]);
+          setDatToast("No Trucker Tools or DAT One tab is open in this Chrome profile.");
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : "The HaulDesk extension could not scout the open board tabs.");

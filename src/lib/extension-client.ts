@@ -80,7 +80,7 @@ export function requestExtensionStatus() {
 }
 
 export function requestExtensionScout(payload: Record<string, unknown>) {
-  return requestBridge<ExtensionLoadPayload>("HAULDESK_SCOUT_REQUEST", payload, "HAULDESK_EXTENSION_LOADS", 55000);
+  return requestBridge<ExtensionLoadPayload>("HAULDESK_SCOUT_REQUEST", payload, "HAULDESK_EXTENSION_LOADS", 90000);
 }
 
 export async function syncExtensionLoads(loads: unknown[], sources?: Array<"DAT One" | "Trucker Tools">) {

@@ -32,8 +32,8 @@
   });
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || message.type !== "HAULDESK_EXTENSION_LOADS") return;
-    window.postMessage({ source: BRIDGE, type: "HAULDESK_EXTENSION_LOADS", payload: message.payload || {} }, window.location.origin);
+    if (!message || (message.type !== "HAULDESK_EXTENSION_LOADS" && message.type !== "HAULDESK_BOARD_STATUS")) return;
+    window.postMessage({ source: BRIDGE, type: message.type, payload: message.payload || {} }, window.location.origin);
     sendResponse({ ok: true });
   });
 })();

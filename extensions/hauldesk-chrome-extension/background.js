@@ -17,6 +17,10 @@ function isDatUrl(url) {
   return /^https:\/\/(one|login)\.dat\.com\//.test(url || "");
 }
 
+function isDatAppUrl(url) {
+  return /^https:\/\/one\.dat\.com\//.test(url || "");
+}
+
 async function queryTabs(predicate) {
   const tabs = await chrome.tabs.query({});
   return tabs.filter((tab) => tab.id && predicate(tab.url || ""));
@@ -90,12 +94,24 @@ async function collectFromBoards(type, payload) {
       if (result && result.note) notes.push(result.note);
       break;
     }
+  } else if (wantTt && snapshot.truckerToolsOpen) {
+    const tabs = await queryTabs(isTtUrl);
+    let asked = false;
+    for (const tab of tabs) {
+      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      if (!result) continue;
+      asked = true;
+      if (Array.isArray(result.loads)) loads.push(...result.loads);
+      if (result.note) notes.push(result.note);
+      break;
+    }
+    if (!asked) notes.push("Trucker Tools is open, but the tab did not answer. Reload the Trucker Tools tab and try again.");
   } else if (wantTt) {
     notes.push(snapshot.truckerToolsNote);
   }
 
   if (wantDat && snapshot.datLive) {
-    const tabs = await queryTabs(isDatUrl);
+    const tabs = await queryTabs(isDatAppUrl);
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
@@ -104,6 +120,25 @@ async function collectFromBoards(type, payload) {
       if (result && result.note) notes.push(result.note);
       break;
     }
+  } else if (wantDat && snapshot.datOpen) {
+    const tabs = await queryTabs(isDatUrl);
+    let asked = false;
+    for (const tab of tabs) {
+      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      if (!result) {
+        if (/login\.dat\.com/i.test(tab.url || "")) {
+          asked = true;
+          notes.push("DAT One is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again.");
+          break;
+        }
+        continue;
+      }
+      asked = true;
+      if (Array.isArray(result.loads)) loads.push(...result.loads);
+      if (result.note) notes.push(result.note);
+      break;
+    }
+    if (!asked) notes.push(snapshot.datNote || "DAT One is open, but this tab is not signed in on Search Loads.");
   } else if (wantDat) {
     notes.push(snapshot.datNote);
   }
@@ -121,6 +156,17 @@ async function deliverToHauldesk(payload) {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || !message.type) return;
+
+  if (message.type === "BOARD_STATUS_CHANGED") {
+    boardSnapshot().then(async (payload) => {
+      const tabs = await queryTabs(isHauldeskUrl);
+      for (const tab of tabs) {
+        await sendTab(tab.id, { type: "HAULDESK_BOARD_STATUS", payload });
+      }
+      sendResponse({ ok: true });
+    }).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
 
   if (message.type === "HAULDESK_STATUS_REQUEST" || message.type === "GET_STATUS") {
     boardSnapshot().then((payload) => {

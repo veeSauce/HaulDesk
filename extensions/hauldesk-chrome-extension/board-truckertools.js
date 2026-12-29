@@ -3,11 +3,16 @@
   const LOADS_URL = "https://bookaload.truckertools.com/loads";
   let lastBodies = [];
 
+  let cachedLoads = [];
+  let lastStatusKey = "";
+
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-page") return;
     if (event.data.type !== "TT_SEARCH_BODY" || typeof event.data.body !== "string") return;
     lastBodies.push(event.data.body);
     if (lastBodies.length > 8) lastBodies.shift();
+    const parsed = loadsFromBodies([event.data.body]);
+    if (parsed.length) cachedLoads = parsed;
   });
 
   function sleep(ms) {
@@ -15,23 +20,77 @@
   }
 
   function visible(el) {
-    return Boolean(el && (el.offsetParent !== null || el.getClientRects().length));
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
   }
 
-  function pageText() {
-    return (document.body && document.body.innerText) || "";
+  function controlLabel(el) {
+    return [el.innerText, el.textContent, el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("data-component")]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function controls() {
+    return [...document.querySelectorAll("a, button, [role=button], [role=menuitem], [role=link]")];
+  }
+
+  function storageHasKey(store, name) {
+    try {
+      for (let index = 0; index < store.length; index += 1) {
+        if (store.key(index) === name) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  function authKeyPresent() {
+    return storageHasKey(localStorage, "token")
+      || storageHasKey(localStorage, "selected_account")
+      || storageHasKey(sessionStorage, "token");
+  }
+
+  function loginRoute() {
+    return /auth\.truckertools\.com/i.test(location.href) || /\/(login|signin|signup)(?:\/|$|\?)/i.test(location.pathname);
+  }
+
+  function passwordVisible() {
+    return [...document.querySelectorAll("input[type=password]")].some(visible);
+  }
+
+  function loginControlVisible() {
+    return controls().some((el) => visible(el) && /^(log\s*in|sign\s*in|login)$/i.test(controlLabel(el)));
+  }
+
+  function loginPromptPresent() {
+    const text = (document.body && document.body.textContent) || "";
+    if (/please\s+log\s*in\s+to access broker/i.test(text)) return true;
+    return controls().some((el) => /^(log\s*in|sign\s*in|login)$/i.test((el.textContent || "").replace(/\s+/g, " ").trim()));
+  }
+
+  function authenticatedUi() {
+    if (controls().some((el) => /log\s*out|sign\s*out/i.test(controlLabel(el)))) return true;
+    if (controls().some((el) => visible(el) && /^(my loads|booked|quotes|account|profile)$/i.test(controlLabel(el)))) return true;
+    const header = document.querySelector('[data-tut="reactour_DrawerMenue"], header, nav');
+    const headerText = header ? (header.textContent || "") : "";
+    return /\bMC[#\s-]*\d{4,8}\b/i.test(headerText);
   }
 
   function signedIn() {
-    const text = pageText();
-    const loginForm = [...document.querySelectorAll("input[type=password]")].some(visible);
-    const loginLink = [...document.querySelectorAll("a, button")].some((el) => visible(el) && /^\s*(log in|sign in)\s*$/i.test(el.innerText || ""));
-    const logout = [...document.querySelectorAll("a, button")].some((el) => visible(el) && /log\s*out|sign\s*out/i.test(el.innerText || ""));
-    const account = [...document.querySelectorAll("button, a, [aria-label]")].some((el) => visible(el) && /account|profile|my loads/i.test(el.getAttribute("aria-label") || el.innerText || ""));
-    if (loginForm || /auth\.truckertools\.com/i.test(location.href)) return false;
-    if (logout || account) return true;
-    if (loginLink) return false;
-    return /find\s*&\s*book loads/i.test(text) && !/\blog in\b/i.test(text.slice(0, 1500));
+    if (loginRoute() || passwordVisible()) return false;
+    if (authKeyPresent() || authenticatedUi()) return true;
+    if (loginControlVisible() || loginPromptPresent()) return false;
+    return /(^|\.)bookaload\.truckertools\.com$/i.test(location.hostname) && !passwordVisible();
+  }
+
+  function loginBlocked() {
+    return loginRoute() || passwordVisible() || (!signedIn() && (loginControlVisible() || loginPromptPresent()));
   }
 
   function status() {
@@ -44,8 +103,51 @@
       url: location.href,
       note: live
         ? "Trucker Tools is signed in on this tab and standing by. Loads are read only when you scout or sync."
-        : "Trucker Tools is open, but this tab is not signed in.",
+        : loginBlocked()
+          ? "Trucker Tools is open, but a login form is blocking this tab. Sign in, then scout again."
+          : "Trucker Tools is open, but this tab is not signed in.",
     };
+  }
+
+  function publishStatus() {
+    const next = status();
+    const key = `${next.live ? 1 : 0}|${next.url}|${next.note}`;
+    if (key === lastStatusKey) return;
+    lastStatusKey = key;
+    try {
+      chrome.runtime.sendMessage({ type: "BOARD_STATUS_CHANGED", payload: next }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // background may be restarting
+    }
+  }
+
+  function watchSession() {
+    let timer = 0;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(publishStatus, 250);
+    };
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    window.addEventListener("popstate", schedule);
+    window.addEventListener("hashchange", schedule);
+    window.addEventListener("login", schedule);
+    window.addEventListener("logout", schedule);
+    document.addEventListener("visibilitychange", schedule);
+    const wrap = (method) => {
+      const original = history[method];
+      history[method] = function (...args) {
+        const result = original.apply(this, args);
+        schedule();
+        return result;
+      };
+    };
+    wrap("pushState");
+    wrap("replaceState");
+    window.setInterval(schedule, 2000);
+    schedule();
   }
 
   function titleCase(value) {
@@ -168,13 +270,16 @@
   function loadsFromDom() {
     const loads = [];
     const seen = new Set();
-    const cards = [...document.querySelectorAll("article, [class*='load'], [class*='Load'], li, tr")].filter(visible);
     const pattern = /([A-Za-z .'-]+),\s*([A-Z]{2})[\s\S]{0,180}?([A-Za-z .'-]+),\s*([A-Z]{2})/;
-    for (const card of cards) {
-      const text = (card.innerText || "").replace(/\s+/g, " ").trim();
-      if (text.length < 12 || text.length > 1200) continue;
+    const cards = [...document.querySelectorAll("div, article, li, tr")]
+      .filter(visible)
+      .map((card) => ({ card, text: (card.innerText || "").replace(/\s+/g, " ").trim() }))
+      .filter((item) => item.text.length >= 40 && item.text.length <= 520 && pattern.test(item.text) && /book it now|make offer|reloads|\bstops?\b/i.test(item.text))
+      .sort((a, b) => a.text.length - b.text.length);
+    for (const { card, text } of cards) {
       const match = text.match(pattern);
       if (!match) continue;
+      if (!/^([A-Za-z .'-]+),\s*[A-Z]{2}\b/.test(text)) continue;
       const origin = placeParts(`${match[1]}, ${match[2]}`);
       const dest = placeParts(`${match[3]}, ${match[4]}`);
       if (!origin.city || !dest.city) continue;
@@ -310,6 +415,8 @@
     const clickDay = (iso) => {
       const [year, month, day] = iso.split("-").map(Number);
       const label = `${months[month - 1]} ${year}`;
+      const opened = [...document.querySelectorAll("div, span, p")].some((el) => months.some((name) => ((el.innerText || "").trim()).startsWith(`${name} `)));
+      if (!opened) return false;
       for (let step = 0; step < 14; step += 1) {
         const heading = [...document.querySelectorAll("div, span, p")].map((el) => (el.innerText || "").trim()).find((text) => text === label);
         if (heading) break;
@@ -335,69 +442,108 @@
     return Boolean(startOk && endOk);
   }
 
+  function capturedLoads() {
+    const fromNetwork = loadsFromBodies(lastBodies);
+    if (fromNetwork.length) return fromNetwork;
+    if (cachedLoads.length) return cachedLoads;
+    return loadsFromDom();
+  }
+
+  async function waitForLoads(previousCount) {
+    const started = Date.now();
+    const deadline = started + 10000;
+    while (Date.now() < deadline) {
+      if (lastBodies.length > previousCount) return;
+      if (Date.now() - started > 1800 && loadsFromDom().length) return;
+      await sleep(400);
+    }
+    await sleep(600);
+  }
+
   async function scout(filters) {
-    if (!signedIn()) return { loads: [], note: "Trucker Tools is not signed in on this tab." };
+    if (loginBlocked() || !signedIn()) {
+      return {
+        loads: [],
+        note: loginBlocked()
+          ? "Trucker Tools is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again."
+          : "Trucker Tools is open, but this tab is not signed in, so no loads were pulled.",
+      };
+    }
     if (!/\/loads/i.test(location.pathname)) {
       location.assign(LOADS_URL);
       await sleep(2500);
     }
+    if (![...document.querySelectorAll("button")].some((el) => visible(el) && /^\s*search\s*$/i.test(el.innerText || el.textContent || ""))) {
+      clickNamed("edit search");
+      await sleep(800);
+    }
     const notes = [];
-    if (!(await fillPlace("origin", filters.origin))) notes.push("Origin could not be filled on Trucker Tools.");
+    const filterDeadline = Date.now() + 25000;
+    const filtersOpen = () => Date.now() < filterDeadline;
+    if (filtersOpen() && !(await fillPlace("origin", filters.origin))) notes.push("Origin could not be filled on Trucker Tools.");
     await sleep(700);
-    if (filters.destination) {
+    if (filters.destination && filtersOpen()) {
       if (!(await fillPlace("destination", filters.destination))) notes.push("Destination could not be filled on Trucker Tools.");
       await sleep(700);
     }
-    if (filters.dateStart || filters.dateEnd) {
+    if ((filters.dateStart || filters.dateEnd) && filtersOpen()) {
       const dated = await setDateRange(filters.dateStart || filters.dateEnd, filters.dateEnd || filters.dateStart);
       if (!dated) notes.push("Trucker Tools date range stayed at the board default.");
       await sleep(700);
     }
     const labels = Array.isArray(filters.truckerToolsEquipment) ? filters.truckerToolsEquipment : [];
-    if (!filters.equipmentAll && labels.length) {
+    if (!filters.equipmentAll && labels.length && filtersOpen()) {
       for (const label of labels) {
+        if (!filtersOpen()) break;
         if (!(await chooseEquipment(label))) notes.push(`Trucker Tools equipment ${label} was not selected.`);
         await sleep(400);
       }
     }
-    clickNamed("show advanced search");
-    await sleep(800);
-    if (filters.origin && filters.maxDeadhead) setNumberField("origin search radius", String(filters.maxDeadhead));
-    await sleep(500);
-    if (filters.destination && filters.destDeadhead) setNumberField("destination search radius", String(filters.destDeadhead));
-    await sleep(500);
-    if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
-    await sleep(500);
-    if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
-    await sleep(700);
-    if (labels.some((label) => /hazmat/i.test(label))) {
-      const input = [...document.querySelectorAll("input")].find((el) => visible(el) && el.type === "checkbox" && /hazmat/i.test(el.value || (el.parentElement && el.parentElement.innerText) || ""));
-      if (input && !input.checked) input.click();
-      await sleep(400);
+    if (filtersOpen()) {
+      clickNamed("show advanced search");
+      await sleep(800);
+      if (filters.origin && filters.maxDeadhead) setNumberField("origin search radius", String(filters.maxDeadhead));
+      await sleep(500);
+      if (filters.destination && filters.destDeadhead) setNumberField("destination search radius", String(filters.destDeadhead));
+      await sleep(500);
+      if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
+      await sleep(500);
+      if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
+      await sleep(700);
+      if (labels.some((label) => /hazmat/i.test(label))) {
+        const input = [...document.querySelectorAll("input")].find((el) => visible(el) && el.type === "checkbox" && /hazmat/i.test(el.value || (el.parentElement && el.parentElement.innerText) || ""));
+        if (input && !input.checked) input.click();
+        await sleep(400);
+      }
+    } else {
+      notes.push("Trucker Tools filter entry stopped early so the current search could still be read.");
     }
-    lastBodies = [];
+    const previousCount = lastBodies.length;
     const searched = clickNamed("^\\s*search\\s*$");
     if (!searched) notes.push("Trucker Tools Search was not found.");
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline && !lastBodies.length) await sleep(400);
-    await sleep(800);
-    const fromNetwork = loadsFromBodies(lastBodies);
-    const loads = fromNetwork.length ? fromNetwork : loadsFromDom();
+    await waitForLoads(previousCount);
+    const loads = capturedLoads();
     return {
       loads,
       note: loads.length
-        ? `Trucker Tools returned ${loads.length} load${loads.length === 1 ? "" : "s"} from the signed-in tab.`
-        : `Trucker Tools search finished with no parsed loads.${notes.length ? ` ${notes.join(" ")}` : ""}`,
+        ? `Trucker Tools returned ${loads.length} load${loads.length === 1 ? "" : "s"} from the signed-in tab.${notes.length ? ` ${notes.join(" ")}` : ""}`
+        : `Trucker Tools search finished with no parsed loads.${notes.length ? ` ${notes.join(" ")}` : " The search response and the visible load list were both empty."}`,
     };
   }
 
   function visibleLoads() {
-    if (!signedIn()) return { loads: [], note: "Trucker Tools is not signed in, so visible loads were not synced." };
-    const fromNetwork = loadsFromBodies(lastBodies);
-    const loads = fromNetwork.length ? fromNetwork : loadsFromDom();
+    if (loginBlocked() || !signedIn()) {
+      return {
+        loads: [],
+        note: loginBlocked()
+          ? "Trucker Tools is showing a login wall, so visible loads were not synced."
+          : "Trucker Tools is not signed in, so visible loads were not synced.",
+      };
+    }
+    const loads = capturedLoads();
     return {
       loads,
-      note: loads.length ? `Synced ${loads.length} visible Trucker Tools loads.` : "No visible Trucker Tools loads were found.",
+      note: loads.length ? `Synced ${loads.length} visible Trucker Tools loads.` : "Trucker Tools is signed in, but no visible loads were found to sync.",
     };
   }
 
@@ -415,4 +561,6 @@
       sendResponse(visibleLoads());
     }
   });
+
+  watchSession();
 })();

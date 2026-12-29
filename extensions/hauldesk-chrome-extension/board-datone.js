@@ -13,20 +13,72 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  let lastStatusKey = "";
+
   function visible(el) {
-    return Boolean(el && (el.offsetParent !== null || el.getClientRects().length));
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function controlLabel(el) {
+    return [el.innerText, el.textContent, el.getAttribute("aria-label"), el.getAttribute("title")]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function controls() {
+    return [...document.querySelectorAll("a, button, [role=button], [role=menuitem], [role=link]")];
+  }
+
+  function storageHasKey(store, name) {
+    try {
+      for (let index = 0; index < store.length; index += 1) {
+        if (store.key(index) === name) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  function authKeyPresent() {
+    const names = ["access_token", "id_token", "authToken", "dat_token"];
+    return names.some((name) => storageHasKey(localStorage, name) || storageHasKey(sessionStorage, name))
+      || [...Array(localStorage.length)].some((_, index) => /^@@auth0spajs@@/.test(localStorage.key(index) || ""))
+      || [...Array(sessionStorage.length)].some((_, index) => /^@@auth0spajs@@/.test(sessionStorage.key(index) || ""));
+  }
+
+  function loginRoute() {
+    return /login\.dat\.com/i.test(location.href) || /\/(login|signin|signup)(?:\/|$|\?)/i.test(location.pathname);
+  }
+
+  function passwordVisible() {
+    return [...document.querySelectorAll("input[type=password]")].some(visible);
+  }
+
+  function loginControlVisible() {
+    return controls().some((el) => /^(log\s*in|sign\s*in|login)$/i.test(controlLabel(el)) && (visible(el) || /^(log\s*in|sign\s*in|login)$/i.test((el.textContent || "").trim())));
+  }
+
+  function authenticatedUi() {
+    return controls().some((el) => /log\s*out|sign\s*out/i.test(controlLabel(el)))
+      || controls().some((el) => visible(el) && /account|profile|my loads/i.test(controlLabel(el)));
   }
 
   function signedIn() {
-    const href = location.href;
-    const text = (document.body && document.body.innerText) || "";
-    const loginForm = [...document.querySelectorAll("input[type=password]")].some(visible);
-    if (loginForm || /login\.dat\.com/i.test(href) || /\/login/i.test(href)) return false;
-    if (/one\.dat\.com\/search-loads/i.test(href)) {
-      return /search/i.test(text) && !/^\s*sign in\s*$/im.test(text.slice(0, 800));
-    }
-    const logout = [...document.querySelectorAll("a, button")].some((el) => visible(el) && /log\s*out|sign\s*out/i.test(el.innerText || ""));
-    return logout || (/search loads/i.test(text) && /one\.dat\.com/i.test(href));
+    if (loginRoute() || passwordVisible()) return false;
+    if (authKeyPresent() || authenticatedUi()) return true;
+    if (loginControlVisible()) return false;
+    return /one\.dat\.com/i.test(location.hostname) && !passwordVisible();
+  }
+
+  function loginBlocked() {
+    return loginRoute() || passwordVisible() || (!signedIn() && loginControlVisible());
   }
 
   function status() {
@@ -39,8 +91,49 @@
       url: location.href,
       note: live
         ? "DAT One is signed in on this tab and standing by. Loads are read only when you scout or sync."
-        : "DAT One is open, but this tab is not signed in on Search Loads.",
+        : loginBlocked()
+          ? "DAT One is open, but a login form is blocking this tab. Sign in, then scout again."
+          : "DAT One is open, but this tab is not signed in on Search Loads.",
     };
+  }
+
+  function publishStatus() {
+    const next = status();
+    const key = `${next.live ? 1 : 0}|${next.url}|${next.note}`;
+    if (key === lastStatusKey) return;
+    lastStatusKey = key;
+    try {
+      chrome.runtime.sendMessage({ type: "BOARD_STATUS_CHANGED", payload: next }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // background may be restarting
+    }
+  }
+
+  function watchSession() {
+    let timer = 0;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(publishStatus, 250);
+    };
+    const observer = new MutationObserver(schedule);
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    window.addEventListener("popstate", schedule);
+    window.addEventListener("hashchange", schedule);
+    document.addEventListener("visibilitychange", schedule);
+    const wrap = (method) => {
+      const original = history[method];
+      history[method] = function (...args) {
+        const result = original.apply(this, args);
+        schedule();
+        return result;
+      };
+    };
+    wrap("pushState");
+    wrap("replaceState");
+    window.setInterval(schedule, 2000);
+    schedule();
   }
 
   function titleCase(value) {
@@ -383,7 +476,14 @@
   }
 
   async function scout(filters) {
-    if (!signedIn()) return { loads: [], note: "DAT One is not signed in on this tab." };
+    if (loginBlocked() || !signedIn()) {
+      return {
+        loads: [],
+        note: loginBlocked()
+          ? "DAT One is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again."
+          : "DAT One is open, but this tab is not signed in, so no loads were pulled.",
+      };
+    }
     if (!/search-loads/i.test(location.pathname)) {
       location.assign("https://one.dat.com/search-loads");
       await sleep(2500);
@@ -412,11 +512,11 @@
       setSearchField("dateRange", `${formatUsDate(filters.dateStart || filters.dateEnd)} - ${formatUsDate(filters.dateEnd || filters.dateStart)}`);
       await sleep(400);
     }
-    lastBodies = [];
+    const previousCount = lastBodies.length;
     if (!clickSearch()) notes.push("DAT One Search was not found.");
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline && !lastBodies.length) await sleep(400);
-    await sleep(800);
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline && lastBodies.length <= previousCount && !loadsFromPage().length) await sleep(400);
+    await sleep(600);
     const fromNetwork = loadsFromBodies(lastBodies);
     const loads = fromNetwork.length ? fromNetwork : loadsFromPage();
     return {
@@ -428,12 +528,19 @@
   }
 
   function visibleLoads() {
-    if (!signedIn()) return { loads: [], note: "DAT One is not signed in, so visible loads were not synced." };
+    if (loginBlocked() || !signedIn()) {
+      return {
+        loads: [],
+        note: loginBlocked()
+          ? "DAT One is showing a login wall, so visible loads were not synced."
+          : "DAT One is not signed in, so visible loads were not synced.",
+      };
+    }
     const fromNetwork = loadsFromBodies(lastBodies);
     const loads = fromNetwork.length ? fromNetwork : loadsFromPage();
     return {
       loads,
-      note: loads.length ? `Synced ${loads.length} visible DAT One loads.` : "No visible DAT One loads were found.",
+      note: loads.length ? `Synced ${loads.length} visible DAT One loads.` : "DAT One is signed in, but no visible loads were found to sync.",
     };
   }
 
@@ -451,4 +558,6 @@
       sendResponse(visibleLoads());
     }
   });
+
+  watchSession();
 })();

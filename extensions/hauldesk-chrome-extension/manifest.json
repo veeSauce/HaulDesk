@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "HaulDesk Companion",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Syncs signed-in Trucker Tools and DAT One loads into HaulDesk only when you ask.",
   "permissions": ["tabs", "storage"],
   "host_permissions": [
     "https://haul-desk.apps.grok.bot/*",
     "https://bookaload.truckertools.com/*",
     "https://one.dat.com/*",
+    "https://login.dat.com/*",
     "http://127.0.0.1:43123/*",
     "http://localhost:43123/*"
   ],
@@ -46,7 +47,7 @@
       "run_at": "document_start"
     },
     {
-      "matches": ["https://one.dat.com/*"],
+      "matches": ["https://one.dat.com/*", "https://login.dat.com/*"],
       "js": ["board-datone.js"],
       "run_at": "document_idle"
     }
