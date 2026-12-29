@@ -30,7 +30,23 @@
   });
 
   function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    const wait = Math.max(0, Number(ms) || 0);
+    if (document.visibilityState === "visible" || wait >= 1000) {
+      return new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const started = performance.now();
+      channel.port1.onmessage = () => {
+        if (performance.now() - started >= wait) {
+          channel.port1.close();
+          resolve();
+          return;
+        }
+        channel.port2.postMessage(0);
+      };
+      channel.port2.postMessage(0);
+    });
   }
 
   function visible(el) {
@@ -85,12 +101,33 @@
   function loginPromptPresent() {
     const text = (document.body && document.body.textContent) || "";
     if (/please\s+log\s*in\s+to access broker/i.test(text)) return true;
-    return controls().some((el) => /^(log\s*in|sign\s*in|login)$/i.test((el.textContent || "").replace(/\s+/g, " ").trim()));
+    return controls().some((el) => visible(el) && /^(log\s*in|sign\s*in|login)$/i.test((el.textContent || "").replace(/\s+/g, " ").trim()));
+  }
+
+  function loadsBoardVisible() {
+    if (loginRoute() || passwordVisible()) return false;
+    if (!/\/loads/i.test(location.pathname)) return false;
+    const text = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
+    const hasSearch = [...document.querySelectorAll("button")].some((el) => visible(el) && /^\s*search\s*$/i.test(el.innerText || el.textContent || ""));
+    return hasSearch && /\borigin\b/i.test(text) && /\bdestination\b/i.test(text);
+  }
+
+  function carrierSessionPresent() {
+    try {
+      const raw = sessionStorage.getItem("persist:root");
+      if (!raw) return false;
+      const root = JSON.parse(raw);
+      const profile = typeof root.Profile === "string" ? JSON.parse(root.Profile) : root.Profile;
+      return Boolean(profile && profile.profileData);
+    } catch {
+      return false;
+    }
   }
 
   function authenticatedUi() {
-    if (controls().some((el) => /log\s*out|sign\s*out/i.test(controlLabel(el)))) return true;
+    if (controls().some((el) => visible(el) && /log\s*out|sign\s*out/i.test(controlLabel(el)))) return true;
     if (controls().some((el) => visible(el) && /^(my loads|booked|quotes|account|profile)$/i.test(controlLabel(el)))) return true;
+    if (loadsBoardVisible() || carrierSessionPresent()) return true;
     const header = document.querySelector('[data-tut="reactour_DrawerMenue"], header, nav');
     const headerText = header ? (header.textContent || "") : "";
     return /\bMC[#\s-]*\d{4,8}\b/i.test(headerText);
@@ -104,6 +141,7 @@
   }
 
   function loginBlocked() {
+    if (loadsBoardVisible() || carrierSessionPresent()) return false;
     return loginRoute() || passwordVisible() || (!signedIn() && (loginControlVisible() || loginPromptPresent()));
   }
 
@@ -492,7 +530,7 @@
         input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
         input.dispatchEvent(new InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" }));
         input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
-        await sleep(20);
+        if (document.visibilityState === "visible") await sleep(20);
       }
     }
     input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -757,6 +795,48 @@
     while (Date.now() < settle && spinnerVisible()) await sleep(250);
   }
 
+  function askPage(type, resultType, filters, timeoutMs) {
+    const requestId = `tt-${type}-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, timeoutMs);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-page") return;
+        if (event.data.type !== resultType || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-tt-board",
+        type,
+        requestId,
+        filters: filters || {},
+      }, window.location.origin);
+    });
+  }
+
+  async function replayCapturedSearch(filters) {
+    if (filters && filters.focusedRetry) return null;
+    const status = await askPage("TT_TEMPLATE_STATUS", "TT_TEMPLATE_STATUS", filters, 400);
+    if (!status || !status.ready) return null;
+    return askPage("TT_REPLAY_SEARCH", "TT_REPLAY_RESULT", filters, 12000);
+  }
+
+  function noteSearchClicked(filters) {
+    if (!(filters && filters.focusedRetry)) return;
+    try {
+      chrome.runtime.sendMessage({ type: "HAULDESK_BOARD_SEARCHED", board: "truckertools" }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // HaulDesk focus is restored by the background timeout even if this notice is missed
+    }
+  }
+
   async function scout(filters) {
     if (loginBlocked() || !signedIn()) {
       const note = loginBlocked()
@@ -769,16 +849,51 @@
       location.assign(LOADS_URL);
       await sleep(2500);
     }
+    const replay = await replayCapturedSearch(filters || {});
+    if (replay && replay.ok && typeof replay.body === "string") {
+      lastBodies = [{ url: String(replay.url || ""), body: replay.body }];
+      const loads = loadsFromBodies(lastBodies);
+      lastCapture = {
+        capturedVia: "network",
+        rawCount: loads.length,
+        urls: [String(replay.url || "")].filter(Boolean),
+        rowCount: loadsFromDom().length,
+        note: "",
+      };
+      const note = captureNote(loads, "Trucker Tools search replayed in the background tab.");
+      pushLoads(loads, String(filters.requestId || ""), "network", "scout", note);
+      return { loads, meta: lastCapture, note };
+    }
+    const replayNote = replay && replay.reason && replay.reason !== "no-template" && replay.reason !== "filters-unmapped"
+      ? String(replay.reason)
+      : "";
     if (![...document.querySelectorAll("button")].some((el) => visible(el) && /^\s*search\s*$/i.test(el.innerText || el.textContent || ""))) {
       clickNamed("edit search");
       await sleep(800);
     }
-    const notes = [];
-    if (filters.origin && !(await fillPlace("origin", filters.origin))) notes.push("Origin could not be filled on Trucker Tools.");
+    const notes = replayNote ? [replayNote] : [];
+    const originFilled = !filters.origin || await fillPlace("origin", filters.origin);
+    if (!originFilled && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
+      return {
+        loads: [],
+        needsFocus: true,
+        note: "Trucker Tools autocomplete did not open in the background tab.",
+      };
+    }
+    if (!originFilled) notes.push("Origin could not be filled on Trucker Tools.");
     await sleep(400);
+    let destinationFilled = true;
     if (filters.destination) {
-      if (!(await fillPlace("destination", filters.destination))) notes.push("Destination could not be filled on Trucker Tools.");
+      destinationFilled = await fillPlace("destination", filters.destination);
+      if (!destinationFilled) notes.push("Destination could not be filled on Trucker Tools.");
       await sleep(400);
+    }
+    if ((!originFilled || !destinationFilled) && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
+      return {
+        loads: [],
+        needsFocus: true,
+        note: "Trucker Tools autocomplete did not open in the background tab.",
+      };
     }
     if (filters.dateStart || filters.dateEnd) {
       const dated = await setDateRange(filters.dateStart || filters.dateEnd, filters.dateEnd || filters.dateStart);
@@ -811,6 +926,7 @@
     scoutArmed = true;
     const previousCount = 0;
     const searched = clickNamed("^\\s*search\\s*$");
+    if (searched) noteSearchClicked(filters);
     if (!searched) notes.push("Trucker Tools Search was not found.");
     await waitForLoads(previousCount);
     const loads = capturedLoads();

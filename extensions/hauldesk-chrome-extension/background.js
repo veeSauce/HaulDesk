@@ -100,7 +100,69 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function collectFromBoards(type, payload) {
+const BOARD_TIMEOUT_MS = 20000;
+const FOCUS_HOLD_MS = 3000;
+const searchClickedTabs = new Set();
+
+function withTimeout(promise, ms, label) {
+  let timer = 0;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve({
+        loads: [],
+        note: `${label} scout timed out after ${Math.round(ms / 1000)} seconds.`,
+        timedOut: true,
+      });
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function reportProgress(requestId, note) {
+  await deliverToHauldesk({
+    loads: [],
+    notes: [note],
+    reason: "scout",
+    requestId: requestId || "",
+    progress: true,
+  });
+}
+
+async function restoreHauldeskTab(hauldeskTabId) {
+  if (!hauldeskTabId) return;
+  await chrome.tabs.update(hauldeskTabId, { active: true }).catch(() => undefined);
+}
+
+async function scoutBoardTab(tab, type, payload, label, hauldeskTabId) {
+  const requestId = payload && payload.requestId ? String(payload.requestId) : "";
+  if (type === "HAULDESK_SCOUT_REQUEST") await reportProgress(requestId, `Scouting ${label}…`);
+  let result = await withTimeout(sendTab(tab.id, { type, payload: payload || {} }), BOARD_TIMEOUT_MS, label);
+  const retry = type === "HAULDESK_SCOUT_REQUEST" && result && result.needsFocus && !(payload && payload.focusedRetry);
+  if (!retry) return result;
+  await reportProgress(requestId, `Briefly focusing ${label} to trigger search…`);
+  searchClickedTabs.delete(tab.id);
+  try {
+    await chrome.tabs.update(tab.id, { active: true });
+    await sleep(250);
+    const retryPromise = sendTab(tab.id, { type, payload: { ...(payload || {}), focusedRetry: true } });
+    const focusUntil = Date.now() + FOCUS_HOLD_MS;
+    while (!searchClickedTabs.has(tab.id) && Date.now() < focusUntil) {
+      const finished = await Promise.race([
+        retryPromise.then(() => true),
+        sleep(150).then(() => false),
+      ]);
+      if (finished) break;
+    }
+    await restoreHauldeskTab(hauldeskTabId);
+    result = await withTimeout(retryPromise, BOARD_TIMEOUT_MS, label);
+  } finally {
+    searchClickedTabs.delete(tab.id);
+    await restoreHauldeskTab(hauldeskTabId);
+  }
+  return result;
+}
+
+async function collectFromBoards(type, payload, hauldeskTabId) {
   const snapshot = await boardSnapshot();
   const loads = [];
   const notes = [];
@@ -113,7 +175,7 @@ async function collectFromBoards(type, payload) {
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
-      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      const result = await scoutBoardTab(tab, type, payload || {}, "Trucker Tools", hauldeskTabId);
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
       break;
@@ -122,7 +184,7 @@ async function collectFromBoards(type, payload) {
     const tabs = await queryTabs(isTtUrl);
     let asked = false;
     for (const tab of tabs) {
-      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      const result = await scoutBoardTab(tab, type, payload || {}, "Trucker Tools", hauldeskTabId);
       if (!result) continue;
       asked = true;
       if (Array.isArray(result.loads)) loads.push(...result.loads);
@@ -139,10 +201,10 @@ async function collectFromBoards(type, payload) {
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
-      let result = await sendTab(tab.id, { type, payload: payload || {} });
+      let result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter", hauldeskTabId);
       if (!result) {
         await sleep(1200);
-        result = await sendTab(tab.id, { type, payload: payload || {} });
+        result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter", hauldeskTabId);
       }
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
@@ -152,7 +214,7 @@ async function collectFromBoards(type, payload) {
     const tabs = await queryTabs(isTsUrl);
     let asked = false;
     for (const tab of tabs) {
-      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      const result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter", hauldeskTabId);
       if (!result) continue;
       asked = true;
       if (Array.isArray(result.loads)) loads.push(...result.loads);
@@ -169,7 +231,7 @@ async function collectFromBoards(type, payload) {
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
-      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      const result = await scoutBoardTab(tab, type, payload || {}, "DAT One", hauldeskTabId);
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
       break;
@@ -178,7 +240,7 @@ async function collectFromBoards(type, payload) {
     const tabs = await queryTabs(isDatUrl);
     let asked = false;
     for (const tab of tabs) {
-      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      const result = await scoutBoardTab(tab, type, payload || {}, "DAT One", hauldeskTabId);
       if (!result) {
         if (/login\.dat\.com/i.test(tab.url || "")) {
           asked = true;
@@ -204,7 +266,7 @@ const STORE_KEY = "hauldeskLatestLoads";
 
 async function deliverToHauldesk(payload) {
   const stamped = { ...(payload || {}), pushedAt: Date.now() };
-  await chrome.storage.local.set({ [STORE_KEY]: stamped }).catch(() => undefined);
+  if (!stamped.progress) await chrome.storage.local.set({ [STORE_KEY]: stamped }).catch(() => undefined);
   const tabs = await queryTabs(isHauldeskUrl);
   for (const tab of tabs) {
     await sendTab(tab.id, { type: "HAULDESK_EXTENSION_LOADS", payload: stamped });
@@ -228,8 +290,14 @@ async function pushBoardLoads(message) {
   return deliverToHauldesk(payload);
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || !message.type) return;
+
+  if (message.type === "HAULDESK_BOARD_SEARCHED") {
+    if (sender && sender.tab && sender.tab.id) searchClickedTabs.add(sender.tab.id);
+    sendResponse({ ok: true });
+    return;
+  }
 
   if (message.type === "BOARD_STATUS_CHANGED") {
     boardSnapshot().then(async (payload) => {
@@ -260,7 +328,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "HAULDESK_SCOUT_REQUEST") {
     const requestId = message.payload && message.payload.requestId ? String(message.payload.requestId) : "";
-    collectFromBoards("HAULDESK_SCOUT_REQUEST", message.payload || {}).then(async (result) => {
+    const hauldeskTabId = sender && sender.tab && sender.tab.id ? sender.tab.id : 0;
+    collectFromBoards("HAULDESK_SCOUT_REQUEST", message.payload || {}, hauldeskTabId).then(async (result) => {
       const delivered = await deliverToHauldesk({
         loads: result.loads,
         notes: result.notes,

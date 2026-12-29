@@ -43,6 +43,7 @@ import {
 } from "@/lib/equipment";
 import { dutyLabel, insuranceLabel } from "@/lib/driver-labels";
 import { applyDestinationPreference } from "@/lib/destination";
+import { geocodeCity, parseOrigin } from "@/lib/geo";
 import type { LoadBoard } from "@/lib/load-boards";
 import { formatPickupDate, formatUsDate, todayIsoDate } from "@/lib/pickup";
 import { applyScoutSearchFilters, isBoardLoad, parseLoadType } from "@/lib/search-filters";
@@ -314,6 +315,7 @@ export function AppShell() {
 
   const scoutRequestRef = useRef(0);
   const extensionPushRef = useRef("");
+  const scoutStatusLockRef = useRef(false);
   const extensionHeldRef = useRef<LoadRecord[]>([]);
   const scoutSeedRef = useRef({ origin, equipment, targetRpm, maxDeadhead });
   scoutSeedRef.current = { origin, equipment, targetRpm, maxDeadhead };
@@ -347,7 +349,7 @@ export function AppShell() {
       };
     });
   }, []);
-  const loadScout = useCallback(async (refresh: boolean, queryDat = false) => {
+  const loadScout = useCallback(async (refresh: boolean, queryDat = false, holdScouting = false) => {
     const requestId = ++scoutRequestRef.current;
     setScouting(true);
     setError("");
@@ -384,7 +386,7 @@ export function AppShell() {
       if (requestId !== scoutRequestRef.current) return;
       setError(err instanceof Error ? err.message : "Scout failed");
     } finally {
-      if (requestId === scoutRequestRef.current) setScouting(false);
+      if (!holdScouting && requestId === scoutRequestRef.current) setScouting(false);
     }
   }, [origin, preferredDest, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, destDeadhead, dateStart, dateEnd, loadType, lengthFt, includeDeadhead, searchBackHours, loadDatConnector]);
 
@@ -603,6 +605,10 @@ export function AppShell() {
   }, [loadScout]);
 
   const refreshLoads = useCallback(async () => {
+    const originPlace = parseOrigin(origin);
+    const destPlace = preferredDest.trim() ? parseOrigin(preferredDest) : null;
+    const originPoint = originPlace ? geocodeCity(originPlace.city, originPlace.state) : null;
+    const destPoint = destPlace ? geocodeCity(destPlace.city, destPlace.state) : null;
     const searchBody = {
       origin,
       destination: preferredDest,
@@ -619,7 +625,25 @@ export function AppShell() {
       includeDeadhead,
       searchBackHours,
       minRatePerMile: Number(targetRpm),
+      originCity: originPlace?.city || "",
+      originState: originPlace?.state || "",
+      destCity: destPlace?.city || "",
+      destState: destPlace?.state || "",
+      originLat: originPoint?.lat ?? null,
+      originLon: originPoint?.lon ?? null,
+      destLat: destPoint?.lat ?? null,
+      destLon: destPoint?.lon ?? null,
     };
+    setScouting(true);
+    setError("");
+    scoutStatusLockRef.current = true;
+    const boardNames = [
+      extensionStatusRef.current?.truckerToolsOpen || extensionStatusRef.current?.truckerToolsLive ? "Trucker Tools" : "",
+      extensionStatusRef.current?.truckSmarterOpen || extensionStatusRef.current?.truckSmarterLive ? "TruckSmarter" : "",
+      extensionStatusRef.current?.datOpen || extensionStatusRef.current?.datLive ? "DAT One" : "",
+    ].filter(Boolean);
+    setExtensionSyncNote(`Scouting free boards${boardNames.length ? ` + ${boardNames.join(" + ")}` : ""}…`);
+    try {
     if (extensionConnectedRef.current) {
       const live = extensionStatusRef.current;
       const boards = [
@@ -636,6 +660,10 @@ export function AppShell() {
             boards,
             requestId,
             ...labels,
+          }, (progress) => {
+            const notes = Array.isArray(progress.notes) ? progress.notes.filter(Boolean) : [];
+            const note = notes.join(" ") || progress.meta?.note || progress.error || "";
+            if (note) setExtensionSyncNote(note);
           });
           const synced = Array.isArray(result.loads) ? result.loads : [];
           const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
@@ -666,8 +694,14 @@ export function AppShell() {
             ? `TruckSmarter: ${tsShown} live load${tsShown === 1 ? "" : "s"} synced and showing in table.`
             : notes.find((note) => /trucksmarter/i.test(note))
               || (boards.includes("trucksmarter") ? `TruckSmarter: ${tsCount} live load${tsCount === 1 ? "" : "s"} synced` : "");
-          const boardNote = [ttNote, tsNote].filter(Boolean).join(" ") || result.meta?.note || "";
-          if (!(result.error && synced.length === 0)) setExtensionSyncNote(boardNote || notes.join(" "));
+          const boardNote = [
+            boards.includes("truckertools") ? `Trucker Tools: ${ttShown || ttCount} load${(ttShown || ttCount) === 1 ? "" : "s"}` : "",
+            boards.includes("trucksmarter") ? `TruckSmarter: ${tsShown || tsCount} load${(tsShown || tsCount) === 1 ? "" : "s"}` : "",
+          ].filter(Boolean).join(" · ");
+          const detail = [ttNote, tsNote].filter(Boolean).join(" ");
+          const summary = [boardNote, detail].filter(Boolean).join(" · ") || notes.join(" ");
+          if (result.error && synced.length === 0) setExtensionSyncNote(result.error);
+          else setExtensionSyncNote(summary);
           if (result.error) setDatToast(result.error);
           else if (boardNote) setDatToast(boardNote);
           else if (notes.length) setDatToast(notes.join(" "));
@@ -676,10 +710,11 @@ export function AppShell() {
           setDatToast("No Trucker Tools, TruckSmarter, or DAT One tab is open in this Chrome profile.");
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "The HaulDesk extension could not scout the open board tabs.");
-        setExtensionSyncNote("Trucker Tools: waiting for the signed-in search results to come back.");
+        const message = err instanceof Error ? err.message : "The HaulDesk extension could not scout the open board tabs.";
+        setError(message);
+        setExtensionSyncNote(message);
       }
-      await loadScout(true, true);
+      await loadScout(true, true, true);
       return;
     }
     if (datSync?.connected) {
@@ -710,7 +745,15 @@ export function AppShell() {
         if (!status?.busy) break;
       }
     }
-    await loadScout(true, true);
+    await loadScout(true, true, true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Scout Live Loads failed.";
+      setError(message);
+      setExtensionSyncNote(message);
+    } finally {
+      scoutStatusLockRef.current = false;
+      setScouting(false);
+    }
   }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, showExtensionLoads, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
@@ -867,7 +910,17 @@ export function AppShell() {
       if (event.data.type === "HAULDESK_BOARD_STATUS") applyStatus(event.data.payload || {});
       if (event.data.type === "HAULDESK_EXTENSION_LOADS") {
         const payload = event.data.payload || {};
-        if (payload.error && !(Array.isArray(payload.loads) && payload.loads.length) && !(Array.isArray(payload.notes) && payload.notes.length)) return;
+        if (payload.error && !(Array.isArray(payload.loads) && payload.loads.length) && !(Array.isArray(payload.notes) && payload.notes.length)) {
+          setExtensionSyncNote(String(payload.error));
+          setError(String(payload.error));
+          return;
+        }
+        if (payload.progress) {
+          const progressNotes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean).join(" ") : "";
+          if (progressNotes) setExtensionSyncNote(progressNotes);
+          return;
+        }
+        const scoutOwnsStatus = scoutStatusLockRef.current && payload.reason === "scout";
         const loads = Array.isArray(payload.loads) ? payload.loads : [];
         const ttCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
         const tsCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "TruckSmarter").length;
@@ -878,7 +931,7 @@ export function AppShell() {
         const tsNote = syncNotes.find((note: string) => /trucksmarter/i.test(String(note)))
           || (payload.board === "trucksmarter" || tsCount ? `TruckSmarter: ${tsCount} live load${tsCount === 1 ? "" : "s"} synced` : "");
         const note = [ttNote, tsNote].filter(Boolean).join(" ") || payload.meta?.note || "";
-        if (note) setExtensionSyncNote(note);
+        if (note && !scoutOwnsStatus) setExtensionSyncNote(note);
         const blocked = syncNotes.some((note: string) => /login wall|not signed in|did not answer/i.test(String(note)));
         if ((blocked && loads.length === 0) || (payload.error && loads.length === 0)) return;
         const stamp = `${payload.requestId || ""}|${payload.pushedAt || ""}|${loads.length}|${note}`;
@@ -893,13 +946,14 @@ export function AppShell() {
             ttShown ? `Trucker Tools: ${ttShown} live load${ttShown === 1 ? "" : "s"} synced and showing in table.` : "",
             tsShown ? `TruckSmarter: ${tsShown} live load${tsShown === 1 ? "" : "s"} synced and showing in table.` : "",
           ].filter(Boolean).join(" ");
-          if (shown) setExtensionSyncNote(shown);
+          if (shown && !scoutOwnsStatus) setExtensionSyncNote(shown);
         }
         (sources.length ? syncExtensionLoads(loads, sources) : Promise.resolve({ loads, accepted: loads.length, rejected: 0 }))
           .then((saved) => {
             const savedPreview = previewExtensionLoads(Array.isArray(saved.loads) ? saved.loads : loads);
             if (savedPreview.length) showExtensionLoads(savedPreview);
             if (saved.rejected) setError(`HaulDesk kept ${saved.accepted ?? preview.length} extension loads and could not read ${saved.rejected}.`);
+            if (scoutStatusLockRef.current) return;
             return loadScout(true, true);
           })
           .catch((err) => {
@@ -1323,10 +1377,16 @@ export function AppShell() {
                       Public boards plus DAT One, Trucker Tools, and TruckSmarter when connected. Cached results stay labeled.
                     </p>
                   </div>
-                  <button className="primary" onClick={() => refreshLoads().catch(() => undefined)} disabled={scouting || datSync?.busy || ttSync?.busy}>
-                    {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" ? "Scouting…" : "Scout Live Loads"}
+                  <button className="primary scout-button" onClick={() => refreshLoads().catch((err) => {
+                    const message = err instanceof Error ? err.message : "Scout Live Loads failed.";
+                    setError(message);
+                    setExtensionSyncNote(message);
+                    setScouting(false);
+                  })} disabled={scouting || datSync?.busy || ttSync?.busy}>
+                    {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" ? <><span className="scout-spinner" aria-hidden="true" />Scouting…</> : "Scout Live Loads"}
                   </button>
                 </div>
+                {extensionSyncNote ? <p className="small scout-status" role="status" aria-live="polite" style={{ margin: 0 }}>{extensionSyncNote}</p> : null}
                 <div className="dat-search-bar">
                   <label className="field">
                     <span>Origin</span>
@@ -1464,7 +1524,6 @@ export function AppShell() {
                     Showing loads with pickup from {dateStart ? formatUsDate(dateStart) : "any"} to {dateEnd ? formatUsDate(dateEnd) : "any"}.
                   </p>
                 ) : null}
-                {extensionSyncNote ? <p className="small" role="status" style={{ margin: 0 }}>{extensionSyncNote}</p> : null}
                 <div className="kpis">
                   <div className="kpi"><b>{scout?.summary.total ?? "—"}</b><span>Loads in view cache</span></div>
                   <div className="kpi"><b>{scout?.summary.liveLoads ?? "—"}</b><span>Live public loads</span></div>

@@ -12,7 +12,7 @@
 
   function deliver(type, payload) {
     const body = payload || {};
-    const stamp = `${type}|${body.requestId || ""}|${body.pushedAt || ""}|${Array.isArray(body.loads) ? body.loads.length : ""}|${body.reason || ""}`;
+    const stamp = `${type}|${body.requestId || ""}|${body.pushedAt || ""}|${Array.isArray(body.loads) ? body.loads.length : ""}|${body.reason || ""}|${body.progress ? 1 : 0}|${body.error || ""}`;
     if (type === "HAULDESK_EXTENSION_LOADS" && stamp === lastDelivered) return;
     if (type === "HAULDESK_EXTENSION_LOADS") lastDelivered = stamp;
     window.postMessage({ source: BRIDGE, type, payload: body }, window.location.origin);
@@ -31,6 +31,59 @@
     }
   }
 
+  function extensionInvalidated() {
+    try {
+      return !chrome.runtime || !chrome.runtime.id;
+    } catch {
+      return true;
+    }
+  }
+
+  function scoutError(requestId, message) {
+    return {
+      error: message,
+      loads: [],
+      notes: [message],
+      reason: "scout",
+      requestId: requestId || "",
+    };
+  }
+
+  function sendRuntime(message, attempt) {
+    return new Promise((resolve) => {
+      if (extensionInvalidated()) {
+        resolve({ error: "HaulDesk Companion was reloaded. Refresh this HaulDesk tab, then click Scout Live Loads again." });
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(message, (response) => {
+          const failure = chrome.runtime.lastError && chrome.runtime.lastError.message;
+          if (failure && attempt < 3 && /Receiving end does not exist|message port closed|Extension context invalidated|Could not establish connection/i.test(failure)) {
+            window.setTimeout(() => {
+              sendRuntime(message, attempt + 1).then(resolve);
+            }, 300);
+            return;
+          }
+          if (failure) {
+            const messageText = /invalidated/i.test(failure)
+              ? "HaulDesk Companion was reloaded. Refresh this HaulDesk tab, then click Scout Live Loads again."
+              : `HaulDesk Companion did not receive the request: ${failure}`;
+            resolve({ error: messageText });
+            return;
+          }
+          resolve(response || {});
+        });
+      } catch (error) {
+        const messageText = error instanceof Error ? error.message : "HaulDesk Companion could not be reached.";
+        resolve({
+          error: /invalidated/i.test(messageText)
+            ? "HaulDesk Companion was reloaded. Refresh this HaulDesk tab, then click Scout Live Loads again."
+            : messageText,
+        });
+      }
+    });
+  }
+
   announce();
   window.addEventListener("DOMContentLoaded", announce);
   window.setTimeout(announce, 500);
@@ -40,13 +93,13 @@
     if (event.source !== window || !event.data || event.data.source !== PAGE) return;
     const type = event.data.type;
     if (type !== "HAULDESK_SCOUT_REQUEST" && type !== "HAULDESK_STATUS_REQUEST") return;
-    chrome.runtime.sendMessage({ type, payload: event.data.payload || {} }, (response) => {
-      if (chrome.runtime.lastError) {
-        if (type === "HAULDESK_SCOUT_REQUEST") readStoredLoads();
+    const requestId = event.data.payload && event.data.payload.requestId ? String(event.data.payload.requestId) : "";
+    sendRuntime({ type, payload: event.data.payload || {} }, 0).then((response) => {
+      if (response && response.error && !response.type) {
         window.postMessage({
           source: BRIDGE,
           type: type === "HAULDESK_SCOUT_REQUEST" ? "HAULDESK_EXTENSION_LOADS" : "HAULDESK_BOARD_STATUS",
-          payload: { error: chrome.runtime.lastError.message, loads: [], requestId: event.data.payload && event.data.payload.requestId },
+          payload: type === "HAULDESK_SCOUT_REQUEST" ? scoutError(requestId, response.error) : { error: response.error },
         }, window.location.origin);
         return;
       }

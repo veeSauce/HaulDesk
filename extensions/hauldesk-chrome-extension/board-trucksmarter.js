@@ -24,7 +24,23 @@
   });
 
   function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    const wait = Math.max(0, Number(ms) || 0);
+    if (document.visibilityState === "visible" || wait >= 1000) {
+      return new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const started = performance.now();
+      channel.port1.onmessage = () => {
+        if (performance.now() - started >= wait) {
+          channel.port1.close();
+          resolve();
+          return;
+        }
+        channel.port2.postMessage(0);
+      };
+      channel.port2.postMessage(0);
+    });
   }
 
   function visible(el) {
@@ -846,7 +862,7 @@
       input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
       input.dispatchEvent(new InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" }));
       input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
-      await sleep(20);
+      if (document.visibilityState === "visible") await sleep(20);
     }
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }
@@ -932,7 +948,7 @@
   }
 
   async function waitForSuggestion(city, state) {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
       const ranked = suggestionNodes()
         .map((el) => ({ el, score: suggestionScore(el.innerText || el.textContent || "", city, state) }))
@@ -1378,6 +1394,48 @@
     }
   }
 
+  function askPage(type, resultType, filters, timeoutMs) {
+    const requestId = `ts-${type}-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, timeoutMs);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
+        if (event.data.type !== resultType || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-ts-board",
+        type,
+        requestId,
+        filters: filters || {},
+      }, window.location.origin);
+    });
+  }
+
+  async function replayCapturedSearch(filters) {
+    if (filters && filters.focusedRetry) return null;
+    const status = await askPage("TS_TEMPLATE_STATUS", "TS_TEMPLATE_STATUS", filters, 400);
+    if (!status || !status.ready) return null;
+    return askPage("TS_REPLAY_SEARCH", "TS_REPLAY_RESULT", filters, 12000);
+  }
+
+  function noteSearchClicked(filters) {
+    if (!(filters && filters.focusedRetry)) return;
+    try {
+      chrome.runtime.sendMessage({ type: "HAULDESK_BOARD_SEARCHED", board: "trucksmarter" }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // HaulDesk focus is restored by the background timeout even if this notice is missed
+    }
+  }
+
   async function scout(filters) {
     if (loginBlocked() || !signedIn()) {
       const note = loginBlocked()
@@ -1390,7 +1448,29 @@
       location.assign(BOARD_URL);
       await sleep(2500);
     }
-    const notes = await fillFilters(filters || {});
+    const replay = await replayCapturedSearch(filters || {});
+    if (replay && replay.ok && typeof replay.body === "string") {
+      lastBodies = [{ url: String(replay.url || ""), body: replay.body }];
+      const loads = capturedLoads();
+      const note = captureNote(loads, "TruckSmarter search replayed in the background tab.");
+      pushLoads(loads, String(filters.requestId || ""), lastCapture.capturedVia, "scout", note);
+      return { loads, meta: lastCapture, note };
+    }
+    const notes = [];
+    if (filters.origin && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
+      const pickup = await pickLocation("origin", filters.origin);
+      if (!pickup) {
+        return {
+          loads: [],
+          needsFocus: true,
+          note: "TruckSmarter autocomplete did not open in the background tab.",
+        };
+      }
+    }
+    notes.push(...await fillFilters(filters || {}));
+    if (replay && replay.reason && replay.reason !== "no-template" && replay.reason !== "filters-unmapped") {
+      notes.unshift(String(replay.reason));
+    }
     lastBodies = [];
     cachedLoads = [];
     activeRequestId = String(filters.requestId || "");
@@ -1398,9 +1478,18 @@
     const pickupReady = !filters.origin || locationStuck("origin", placeQuery(filters.origin).city, placeQuery(filters.origin).state);
     const deliveryReady = !filters.destination || locationStuck("destination", placeQuery(filters.destination).city, placeQuery(filters.destination).state);
     const trailerReady = trailerStuck(trailerLabels(filters || {}));
+    if ((!pickupReady || !deliveryReady || !trailerReady) && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
+      scoutArmed = false;
+      return {
+        loads: [],
+        needsFocus: true,
+        note: "TruckSmarter autocomplete did not open in the background tab.",
+      };
+    }
     let searched = false;
     if (pickupReady && deliveryReady && trailerReady) {
       searched = clickSearch();
+      if (searched) noteSearchClicked(filters);
       if (!searched) notes.push("TruckSmarter Search was not found, so visible loads were read instead.");
     } else {
       notes.push("TruckSmarter Search was skipped until Pickup, Delivery, and Trailer Type were selected.");

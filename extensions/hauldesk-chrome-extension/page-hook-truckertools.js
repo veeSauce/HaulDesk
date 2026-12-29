@@ -1,6 +1,8 @@
 (() => {
   if (window.__hauldeskTtHook) return;
   window.__hauldeskTtHook = true;
+  const originalFetch = window.fetch;
+  let lastSearch = null;
 
   function hostAllowed(url) {
     try {
@@ -15,10 +17,14 @@
     return /\/(login|logout|oauth|token|refresh|password|signin|signup)\b/i.test(String(url || ""));
   }
 
+  function searchUrl(url) {
+    return /\/loads\/search/i.test(String(url || ""));
+  }
+
   function publish(type, url, body) {
     if (!hostAllowed(url) || authUrl(url)) return;
     if (typeof body !== "string" || !body || body.length > 4000000) return;
-    const search = /\/loads\/search/i.test(String(url || ""));
+    const search = searchUrl(url);
     if (type === "TT_SEARCH_REQUEST" && !search) return;
     if (type === "TT_SEARCH_BODY" && !search && body[0] !== "{" && body[0] !== "[") return;
     window.postMessage({
@@ -29,6 +35,42 @@
     }, window.location.origin);
   }
 
+  function headerObject(headers) {
+    const out = {};
+    if (!headers) return out;
+    try {
+      if (typeof headers.forEach === "function") {
+        headers.forEach((value, key) => {
+          out[key] = value;
+        });
+        return out;
+      }
+    } catch {
+      // fall through
+    }
+    if (Array.isArray(headers)) {
+      for (const pair of headers) {
+        if (pair && pair[0]) out[pair[0]] = pair[1];
+      }
+      return out;
+    }
+    if (typeof headers === "object") {
+      for (const key of Object.keys(headers)) out[key] = headers[key];
+    }
+    return out;
+  }
+
+  function rememberSearch(url, method, headers, body) {
+    if (!hostAllowed(url) || authUrl(url) || !searchUrl(url)) return;
+    if (typeof body !== "string" || !body || body[0] !== "{") return;
+    lastSearch = {
+      url: String(url || ""),
+      method: String(method || "POST").toUpperCase(),
+      headers: headerObject(headers),
+      body,
+    };
+  }
+
   function requestBody(input, init) {
     if (init && typeof init.body === "string") return Promise.resolve(init.body);
     if (input && typeof input === "object" && typeof input.clone === "function") {
@@ -37,11 +79,25 @@
     return Promise.resolve("");
   }
 
-  const originalFetch = window.fetch;
+  function requestHeaders(input, init) {
+    if (init && init.headers) return init.headers;
+    if (input && typeof input === "object" && input.headers) return input.headers;
+    return null;
+  }
+
+  function requestMethod(input, init) {
+    if (init && init.method) return init.method;
+    if (input && typeof input === "object" && input.method) return input.method;
+    return "GET";
+  }
+
   window.fetch = async function (...args) {
     const url = typeof args[0] === "string" ? args[0] : args[0] && args[0].url;
-    if (hostAllowed(url) && /\/loads\/search/i.test(String(url || ""))) {
-      requestBody(args[0], args[1]).then((body) => publish("TT_SEARCH_REQUEST", url, body)).catch(() => undefined);
+    if (hostAllowed(url) && searchUrl(url)) {
+      requestBody(args[0], args[1]).then((body) => {
+        rememberSearch(url, requestMethod(args[0], args[1]), requestHeaders(args[0], args[1]), body);
+        publish("TT_SEARCH_REQUEST", url, body);
+      }).catch(() => undefined);
     }
     const response = await originalFetch.apply(this, args);
     try {
@@ -56,13 +112,28 @@
 
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
+  const originalSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
     this.__hauldeskUrl = String(url || "");
+    this.__hauldeskMethod = String(method || "GET");
+    this.__hauldeskHeaders = {};
     return originalOpen.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+    try {
+      this.__hauldeskHeaders = this.__hauldeskHeaders || {};
+      this.__hauldeskHeaders[name] = value;
+    } catch {
+      // keep the page request unchanged
+    }
+    return originalSetHeader.call(this, name, value);
   };
   XMLHttpRequest.prototype.send = function (...args) {
     try {
-      if (typeof args[0] === "string") publish("TT_SEARCH_REQUEST", this.__hauldeskUrl, args[0]);
+      if (typeof args[0] === "string") {
+        rememberSearch(this.__hauldeskUrl, this.__hauldeskMethod, this.__hauldeskHeaders, args[0]);
+        publish("TT_SEARCH_REQUEST", this.__hauldeskUrl, args[0]);
+      }
     } catch {
       // ignore unreadable request bodies
     }
@@ -76,4 +147,101 @@
     });
     return originalSend.apply(this, args);
   };
+
+  function equipmentCodes(filters) {
+    if (filters.equipmentAll) return [];
+    return String(filters.equipment || "").split(/[,\s|+]+/).map((part) => part.trim().toUpperCase()).filter(Boolean);
+  }
+
+  function rewriteBody(raw, filters) {
+    let body;
+    try { body = JSON.parse(raw); } catch { return null; }
+    if (!body || typeof body !== "object") return null;
+    if (filters.origin) {
+      if (!Number.isFinite(Number(filters.originLat)) || !Number.isFinite(Number(filters.originLon))) return null;
+      body.origin = {
+        geolocation: {
+          latitude: Number(filters.originLat),
+          longitude: Number(filters.originLon),
+          searchRadius: Number(filters.maxDeadhead) || 150,
+        },
+      };
+    }
+    if (filters.destination) {
+      if (!Number.isFinite(Number(filters.destLat)) || !Number.isFinite(Number(filters.destLon))) return null;
+      body.destination = {
+        geolocation: {
+          latitude: Number(filters.destLat),
+          longitude: Number(filters.destLon),
+          searchRadius: Number(filters.destDeadhead) || Number(filters.maxDeadhead) || 150,
+        },
+      };
+    } else {
+      delete body.destination;
+    }
+    if (filters.dateStart || filters.dateEnd) {
+      body.pickupDateTime = { from: filters.dateStart || filters.dateEnd, to: filters.dateEnd || filters.dateStart };
+    }
+    const codes = equipmentCodes(filters);
+    if (filters.equipmentAll) delete body.truckTypes;
+    else if (codes.length) body.truckTypes = codes;
+    if (filters.maxWeightLbs) body.weight = Number(filters.maxWeightLbs);
+    if (filters.lengthFt) body.length = Number(filters.lengthFt);
+    if (body.page != null) body.page = 1;
+    return body;
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-board") return;
+    if (event.data.type === "TT_TEMPLATE_STATUS") {
+      window.postMessage({
+        source: "hauldesk-tt-page",
+        type: "TT_TEMPLATE_STATUS",
+        requestId: event.data.requestId || "",
+        ready: Boolean(lastSearch && lastSearch.body),
+      }, window.location.origin);
+      return;
+    }
+    if (event.data.type !== "TT_REPLAY_SEARCH") return;
+    const requestId = event.data.requestId || "";
+    const filters = event.data.filters || {};
+    if (!lastSearch) {
+      window.postMessage({ source: "hauldesk-tt-page", type: "TT_REPLAY_RESULT", requestId, ok: false, reason: "no-template" }, window.location.origin);
+      return;
+    }
+    const body = rewriteBody(lastSearch.body, filters);
+    if (!body) {
+      window.postMessage({ source: "hauldesk-tt-page", type: "TT_REPLAY_RESULT", requestId, ok: false, reason: "filters-unmapped" }, window.location.origin);
+      return;
+    }
+    const headers = { ...(lastSearch.headers || {}) };
+    if (!headers["Content-Type"] && !headers["content-type"]) headers["Content-Type"] = "application/json";
+    originalFetch(lastSearch.url, {
+      method: lastSearch.method || "POST",
+      headers,
+      body: JSON.stringify(body),
+      credentials: "include",
+    }).then(async (response) => {
+      const text = await response.text();
+      publish("TT_SEARCH_BODY", lastSearch.url, text);
+      window.postMessage({
+        source: "hauldesk-tt-page",
+        type: "TT_REPLAY_RESULT",
+        requestId,
+        ok: response.ok,
+        status: response.status,
+        url: String(lastSearch.url || "").split("?")[0],
+        body: text,
+        reason: response.ok ? "" : `Trucker Tools search replay returned ${response.status}.`,
+      }, window.location.origin);
+    }).catch((error) => {
+      window.postMessage({
+        source: "hauldesk-tt-page",
+        type: "TT_REPLAY_RESULT",
+        requestId,
+        ok: false,
+        reason: error instanceof Error ? error.message : "Trucker Tools search replay failed.",
+      }, window.location.origin);
+    });
+  });
 })();

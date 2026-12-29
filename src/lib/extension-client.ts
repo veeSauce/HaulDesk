@@ -20,6 +20,7 @@ export type ExtensionLoadPayload = {
   requestId?: string;
   pushedAt?: number;
   board?: string;
+  progress?: boolean;
   meta?: { note?: string; capturedVia?: string; rawCount?: number };
   status?: ExtensionBoardStatus;
 };
@@ -86,23 +87,23 @@ export function requestExtensionStatus() {
   return requestBridge<ExtensionBoardStatus>("HAULDESK_STATUS_REQUEST", {}, "HAULDESK_BOARD_STATUS", 8000);
 }
 
-export function requestExtensionScout(payload: Record<string, unknown>) {
+export function requestExtensionScout(payload: Record<string, unknown>, onProgress?: (payload: ExtensionLoadPayload) => void) {
   const requestId = String(payload.requestId || `scout-${Date.now()}`);
   return new Promise<ExtensionLoadPayload>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       window.removeEventListener("message", onMessage);
-      reject(new Error("The HaulDesk extension did not answer."));
-    }, 180000);
+      reject(new Error("Scout Live Loads timed out before Trucker Tools and TruckSmarter finished."));
+    }, 90000);
     function onMessage(event: MessageEvent) {
       if (event.source !== window || !event.data || event.data.source !== "hauldesk-bridge") return;
       if (event.data.type !== "HAULDESK_EXTENSION_LOADS") return;
-      const body = (event.data.payload || {}) as ExtensionLoadPayload;
+      const body = (event.data.payload || {}) as ExtensionLoadPayload & { progress?: boolean };
       if (body.requestId && body.requestId !== requestId) return;
       if (body.reason === "sync") return;
-      if (body.board) return;
-      const hasLoads = Array.isArray(body.loads) && body.loads.length > 0;
-      const hasNote = Array.isArray(body.notes) && body.notes.length > 0;
-      if (body.error && !hasLoads && !hasNote && !body.meta) return;
+      if (body.progress || body.board) {
+        onProgress?.(body);
+        return;
+      }
       window.clearTimeout(timer);
       window.removeEventListener("message", onMessage);
       resolve(body);

@@ -40,7 +40,7 @@ export function normCity(city: string): string {
     .trim();
 }
 
-export function geocode(city: string, state: string): { lat: number; lon: number } | null {
+export function geocodeCity(city: string, state: string): { lat: number; lon: number } | null {
   if (!city || !state) return null;
   const st = state.trim().toUpperCase();
   let key = `${normCity(city)}|${st}`;
@@ -49,8 +49,14 @@ export function geocode(city: string, state: string): { lat: number; lon: number
   if (hit) return { lat: hit[0], lon: hit[1] };
   const stripped = key.replace(/\b(TOWNSHIP|TWP)\b/g, "").replace(/\s+\|/g, "|").trim();
   const alt = CITIES[stripped];
-  if (alt) return { lat: alt[0], lon: alt[1] };
-  const centroid = STATE_CENTROIDS[st];
+  return alt ? { lat: alt[0], lon: alt[1] } : null;
+}
+
+export function geocode(city: string, state: string): { lat: number; lon: number } | null {
+  const cityHit = geocodeCity(city, state);
+  if (cityHit) return cityHit;
+  if (!city || !state) return null;
+  const centroid = STATE_CENTROIDS[state.trim().toUpperCase()];
   return centroid ? { lat: centroid[0], lon: centroid[1] } : null;
 }
 
