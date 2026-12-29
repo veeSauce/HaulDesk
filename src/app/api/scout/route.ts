@@ -29,6 +29,7 @@ export async function GET(request: Request) {
   const includeDeadhead = url.searchParams.get("includeDeadhead") !== "0";
   const searchBackHours = parseSearchBackHours(url.searchParams.get("searchBackHours"));
   const queryDat = url.searchParams.get("queryDat") === "1";
+  const preferExtension = url.searchParams.get("extension") === "1";
   try {
     if (!refresh) {
       const cached = await latestScout();
@@ -70,6 +71,7 @@ export async function GET(request: Request) {
       searchBackHours,
       refresh: true,
       queryDat,
+      preferExtension,
     });
     const live = result.sources.filter((s) => s.kind === "live" && s.ok).map((s) => s.board);
     await logEvent(

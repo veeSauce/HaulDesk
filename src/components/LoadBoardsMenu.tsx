@@ -18,11 +18,15 @@ export function LoadBoardsMenu({
   truckerToolsLive,
   truckerToolsNote,
   boardNotes,
+  extensionConnected,
+  browserAvailable,
   onDat,
   onBoard,
   onDisconnectDat,
   onDisconnectTruckerTools,
   onDisconnectBoard,
+  onDownloadExtension,
+  onInstallGuide,
 }: {
   sources: SourceStatus[];
   datLive: boolean;
@@ -30,11 +34,15 @@ export function LoadBoardsMenu({
   truckerToolsLive: boolean;
   truckerToolsNote: string;
   boardNotes: Record<string, string>;
+  extensionConnected: boolean;
+  browserAvailable: boolean;
   onDat: () => void;
   onBoard: (board: LoadBoard) => void;
   onDisconnectDat: () => void;
   onDisconnectTruckerTools: () => void;
   onDisconnectBoard: (id: string) => void;
+  onDownloadExtension: () => void;
+  onInstallGuide: () => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -125,6 +133,30 @@ export function LoadBoardsMenu({
           aria-label="Load Boards"
           style={{ top: box.top, left: box.left, width: box.width, maxHeight: box.maxHeight }}
         >
+          <section className="load-board-group extension-status">
+            <h3>Extension Status</h3>
+            <div className="load-board-row">
+              <div className="load-board-main">
+                <span>
+                  <strong>{extensionConnected ? "Chrome Extension: Connected" : "Chrome Extension: Not Installed"}</strong>
+                  <span className="small muted">
+                    {extensionConnected
+                      ? "Trucker Tools and DAT One use the signed-in board tabs."
+                      : browserAvailable
+                        ? "Server sign-in stays available. The extension can sync from your own Chrome tabs."
+                        : "This server has no browser. Download the extension to sync Trucker Tools and DAT One."}
+                  </span>
+                </span>
+                <span className={`badge ${extensionConnected ? "live" : "not-connected"}`}>{extensionConnected ? "Connected" : "Not Installed"}</span>
+              </div>
+              {!extensionConnected ? (
+                <div className="row extension-actions">
+                  <button type="button" className="primary" onClick={() => { setOpen(false); onDownloadExtension(); }}>Download Chrome Extension (.zip)</button>
+                  <button type="button" className="ghost" onClick={() => { setOpen(false); onInstallGuide(); }}>Install guide</button>
+                </div>
+              ) : null}
+            </div>
+          </section>
           {LOAD_BOARD_GROUPS.map((group) => (
             <section key={group.id} className="load-board-group">
               <h3>{group.label}</h3>
@@ -148,10 +180,10 @@ export function LoadBoardsMenu({
                       </span>
                       <span className={`badge ${status.live ? "live" : "not-connected"}`}>{status.label}</span>
                     </button>
-                    {board.id === "dat" && datLive ? (
+                    {board.id === "dat" && datLive && !extensionConnected ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectDat}>Disconnect</button>
                     ) : null}
-                    {board.id === "truckertools" && truckerToolsLive ? (
+                    {board.id === "truckertools" && truckerToolsLive && !extensionConnected ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectTruckerTools}>Disconnect</button>
                     ) : null}
                     {board.access === "login" && board.id !== "truckertools" && boardNotes[board.id] ? (

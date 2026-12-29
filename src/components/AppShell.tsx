@@ -14,6 +14,14 @@ import { BoardConnectModal } from "@/components/BoardConnectModal";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { EquipmentPicker } from "@/components/EquipmentPicker";
 import { LoadBoardsMenu } from "@/components/LoadBoardsMenu";
+import {
+  clearExtensionLoads,
+  equipmentLabelsForBoards,
+  requestExtensionScout,
+  requestExtensionStatus,
+  syncExtensionLoads,
+  type ExtensionBoardStatus,
+} from "@/lib/extension-client";
 import { PickEmailModal } from "@/components/PickEmailModal";
 import { PickLifecycleButton } from "@/components/PickLifecycleButton";
 import { SentEmailModal } from "@/components/SentEmailModal";
@@ -228,6 +236,13 @@ export function AppShell() {
   const [ttTab, setTtTab] = useState<"signin" | "register">("signin");
   const [boardNotes, setBoardNotes] = useState<Record<string, string>>({});
   const [connectBoard, setConnectBoard] = useState<LoadBoard | null>(null);
+  const [extensionConnected, setExtensionConnected] = useState(false);
+  const [extensionStatus, setExtensionStatus] = useState<ExtensionBoardStatus | null>(null);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const extensionConnectedRef = useRef(false);
+  const extensionStatusRef = useRef<ExtensionBoardStatus | null>(null);
+  extensionConnectedRef.current = extensionConnected;
+  extensionStatusRef.current = extensionStatus;
   const datPhaseRef = useRef<string>("idle");
   const ttPhaseRef = useRef<string>("idle");
   const datTwoFactorOpened = useRef(false);
@@ -291,6 +306,7 @@ export function AppShell() {
         searchBackHours,
         refresh: refresh ? "1" : "0",
         queryDat: queryDat ? "1" : "0",
+        extension: extensionConnectedRef.current ? "1" : "0",
       });
       if (lengthFt) params.set("lengthFt", lengthFt);
       if (weightCap.overallLbs != null) params.set("maxWeightLbs", String(weightCap.overallLbs));
@@ -517,6 +533,34 @@ export function AppShell() {
       searchBackHours,
       minRatePerMile: Number(targetRpm),
     };
+    if (extensionConnectedRef.current) {
+      const live = extensionStatusRef.current;
+      const boards = [
+        live?.truckerToolsLive ? "truckertools" : "",
+        live?.datLive ? "dat" : "",
+      ].filter(Boolean);
+      const labels = equipmentLabelsForBoards(equipmentCodes);
+      try {
+        if (boards.length) {
+          const result = await requestExtensionScout({
+            ...searchBody,
+            boards,
+            ...labels,
+          });
+          const sources = [
+            live?.datLive ? "DAT One" : "",
+            live?.truckerToolsLive ? "Trucker Tools" : "",
+          ].filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools");
+          await syncExtensionLoads(Array.isArray(result.loads) ? result.loads : [], sources);
+        } else {
+          await syncExtensionLoads([], ["DAT One", "Trucker Tools"]);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "The HaulDesk extension could not scout the open board tabs.");
+      }
+      await loadScout(true, true);
+      return;
+    }
     if (datSync?.connected) {
       const res = await fetch("/api/dat/search", {
         method: "POST",
@@ -546,7 +590,7 @@ export function AppShell() {
       }
     }
     await loadScout(true, true);
-  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, origin, preferredDest, equipment, equipmentMode, weightCap, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
+  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -685,6 +729,53 @@ export function AppShell() {
       setDatToast("Connected to Trucker Tools. Click Scout Live Loads to search.");
     }
   }, [ttSync]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const applyStatus = (status: ExtensionBoardStatus) => {
+      if (cancelled) return;
+      setExtensionConnected(true);
+      setExtensionStatus(status);
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || !event.data || event.data.source !== "hauldesk-bridge") return;
+      if (event.data.type === "HAULDESK_EXTENSION_READY") {
+        setExtensionConnected(true);
+        requestExtensionStatus().then(applyStatus).catch(() => undefined);
+      }
+      if (event.data.type === "HAULDESK_BOARD_STATUS") applyStatus(event.data.payload || {});
+      if (event.data.type === "HAULDESK_EXTENSION_LOADS" && event.data.payload?.reason === "sync") {
+        const loads = Array.isArray(event.data.payload.loads) ? event.data.payload.loads : [];
+        syncExtensionLoads(loads)
+          .then(() => loadScout(true, true))
+          .catch((err) => setError(err instanceof Error ? err.message : "Could not merge synced loads."));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    const probe = window.setTimeout(() => {
+      requestExtensionStatus().then(applyStatus).catch(() => {
+        if (!cancelled && !extensionConnectedRef.current) {
+          setExtensionConnected(false);
+          clearExtensionLoads().catch(() => undefined);
+        }
+      });
+    }, 900);
+    const poll = window.setInterval(() => {
+      if (!extensionConnectedRef.current) return;
+      requestExtensionStatus().then(applyStatus).catch(() => undefined);
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("message", onMessage);
+      window.clearTimeout(probe);
+      window.clearInterval(poll);
+    };
+  }, [loadScout]);
+
+  useEffect(() => {
+    if (!extensionConnected) return;
+    loadScout(true).catch(() => undefined);
+  }, [extensionConnected, loadScout]);
 
   useEffect(() => {
     if (!datToast) return;
@@ -977,11 +1068,15 @@ export function AppShell() {
           <span className="badge live">NWS live</span>
           <LoadBoardsMenu
             sources={scout?.sources ?? []}
-            datLive={datPill.tone === "connected"}
-            datNote={datSync?.note || datConnector?.note || "DAT One is not connected."}
-            truckerToolsLive={Boolean(ttSync?.connected)}
-            truckerToolsNote={ttSync?.note || "Trucker Tools is not connected."}
+            datLive={extensionConnected ? Boolean(extensionStatus?.datLive) : datPill.tone === "connected"}
+            datNote={extensionConnected ? (extensionStatus?.datNote || "Open a signed-in DAT One tab to stand by.") : (datSync?.note || datConnector?.note || "DAT One is not connected.")}
+            truckerToolsLive={extensionConnected ? Boolean(extensionStatus?.truckerToolsLive) : Boolean(ttSync?.connected)}
+            truckerToolsNote={extensionConnected ? (extensionStatus?.truckerToolsNote || "Open a signed-in Trucker Tools tab to stand by.") : (ttSync?.note || "Trucker Tools is not connected.")}
             boardNotes={boardNotes}
+            extensionConnected={extensionConnected}
+            browserAvailable={datSync?.browserAvailable !== false && ttSync?.browserAvailable !== false}
+            onDownloadExtension={() => { window.location.href = "/api/extension/download"; }}
+            onInstallGuide={() => setInstallGuideOpen(true)}
             onDat={() => setDatOpen(true)}
             onBoard={(board) => {
               if (board.id === "truckertools") {
@@ -1687,6 +1782,26 @@ export function AppShell() {
         />
       ) : null}
 
+      {installGuideOpen ? (
+        <div className="modal-backdrop" onClick={() => setInstallGuideOpen(false)}>
+          <div className="modal dat-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row">
+              <h2 style={{ margin: 0 }}>Install HaulDesk Companion</h2>
+              <button className="ghost" onClick={() => setInstallGuideOpen(false)}>Close</button>
+            </div>
+            <ol className="extension-guide">
+              <li>Download and unzip <strong>hauldesk-chrome-extension.zip</strong>.</li>
+              <li>Open <code>chrome://extensions</code>.</li>
+              <li>Turn on Developer Mode, then choose Load unpacked and select the unzipped folder.</li>
+            </ol>
+            <div className="row">
+              <a className="primary button-link" href="/api/extension/download">Download Chrome Extension (.zip)</a>
+              <button className="ghost" type="button" onClick={() => setInstallGuideOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {ttOpen ? (
         <div className="modal-backdrop" onClick={() => setTtOpen(false)}>
           <div className="modal dat-modal" onClick={(e) => e.stopPropagation()}>
@@ -1694,7 +1809,13 @@ export function AppShell() {
               <h2 style={{ margin: 0 }}>Connect Trucker Tools</h2>
               <button className="ghost" onClick={() => setTtOpen(false)}>Close</button>
             </div>
-            {ttSync?.phase === "needs_2fa" ? (
+            {extensionConnected ? (
+              <div className="stack">
+                <p className="small muted">HaulDesk Companion is connected. Open Trucker Tools in this Chrome profile and sign in. The tab stays on standby until you click Scout Live Loads.</p>
+                <a className="primary button-link" href="https://bookaload.truckertools.com/loads" target="_blank" rel="noreferrer">Open Trucker Tools</a>
+                <a className="ghost button-link" href="https://bookaload.truckertools.com/signup" target="_blank" rel="noreferrer">Register</a>
+              </div>
+            ) : ttSync?.phase === "needs_2fa" ? (
               <form className="dat-login" onSubmit={submitTtCode}>
                 <p className="small muted">Trucker Tools needs a verification code to finish signing in. The code stays on the server for this login only.</p>
                 <label className="field">
@@ -1762,7 +1883,20 @@ export function AppShell() {
                 )}
               </>
             )}
-            {ttSync?.note ? <p className="small">{ttSync.note}</p> : null}
+            {!extensionConnected ? (
+              <div className="dat-api-note">
+                <p className="small muted">
+                  {ttSync?.browserAvailable === false
+                    ? "This server has no browser, so the server sign-in cannot open Trucker Tools. Download the Chrome extension and sign in on your own Trucker Tools tab."
+                    : "You can also sync from a signed-in Trucker Tools tab with the HaulDesk Companion Chrome extension."}
+                </p>
+                <div className="row">
+                  <a className="primary button-link" href="/api/extension/download">Download Chrome Extension (.zip)</a>
+                  <button className="ghost" type="button" onClick={() => setInstallGuideOpen(true)}>Install guide</button>
+                </div>
+              </div>
+            ) : null}
+            {ttSync?.note && !extensionConnected ? <p className="small">{ttSync.note}</p> : null}
           </div>
         </div>
       ) : null}
@@ -1774,7 +1908,12 @@ export function AppShell() {
               <h2 style={{ margin: 0 }}>Connect DAT One</h2>
               <button className="ghost" onClick={() => setDatOpen(false)}>Close</button>
             </div>
-            {datSync?.phase === "needs_2fa" ? (
+            {extensionConnected ? (
+              <div className="stack">
+                <p className="small muted">HaulDesk Companion is connected. Open DAT One Search Loads in this Chrome profile and sign in. The tab stays on standby until you click Scout Live Loads.</p>
+                <a className="primary button-link" href="https://one.dat.com/search-loads" target="_blank" rel="noreferrer">Open DAT One</a>
+              </div>
+            ) : datSync?.phase === "needs_2fa" ? (
               <form className="dat-login" onSubmit={submitDatCode}>
                 <p className="small muted">DAT One needs a verification code to finish signing in. The code stays on the server for this login only.</p>
                 <label className="field">
@@ -1827,7 +1966,20 @@ export function AppShell() {
                 </div>
               </form>
             )}
-            {datSync?.note ? <p className="small">{datSync.note}</p> : null}
+            {!extensionConnected ? (
+              <div className="dat-api-note">
+                <p className="small muted">
+                  {datSync?.browserAvailable === false
+                    ? "This server has no browser, so the server sign-in cannot open DAT One. Download the Chrome extension and sign in on your own DAT One tab."
+                    : "You can also sync from a signed-in DAT One tab with the HaulDesk Companion Chrome extension."}
+                </p>
+                <div className="row">
+                  <a className="primary button-link" href="/api/extension/download">Download Chrome Extension (.zip)</a>
+                  <button className="ghost" type="button" onClick={() => setInstallGuideOpen(true)}>Install guide</button>
+                </div>
+              </div>
+            ) : null}
+            {datSync?.note && !extensionConnected ? <p className="small">{datSync.note}</p> : null}
             {datConnector?.configured ? (
               <div className="dat-api-note">
                 <p className="small muted">DAT API secrets are configured. Test Connection still checks that API mode.</p>

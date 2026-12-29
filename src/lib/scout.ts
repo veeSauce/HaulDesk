@@ -4,6 +4,7 @@ import { cleanCargoNote, parseLength, parsePostedLoadSize, trulosCargoNote } fro
 import { datConnectorStatus, fetchDatLoads, type DatApiSearch } from "@/lib/dat";
 import { applyDestinationPreference, parseDestination } from "@/lib/destination";
 import { datSessionLoads, datSessionPublic } from "@/lib/dat-session";
+import { extensionDatLoads, extensionStoreStamp, extensionTruckerToolsLoads } from "@/lib/extension-loads";
 import { truckerToolsSessionLoads, truckerToolsSessionPublic } from "@/lib/trucker-tools-session";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
@@ -514,7 +515,27 @@ function sourceMatch(source: string, id: string): boolean {
   return false;
 }
 
-function fetchTruckerTools(): { loads: RawLoad[]; status: SourceStatus } {
+function fetchTruckerTools(preferExtension = false): { loads: RawLoad[]; status: SourceStatus } {
+  if (preferExtension) {
+    const loads = extensionTruckerToolsLoads();
+    return {
+      loads,
+      status: {
+        id: "truckertools",
+        board: "Trucker Tools",
+        url: "https://bookaload.truckertools.com/loads",
+        kind: "live",
+        ok: true,
+        loads: loads.length,
+        withRate: loads.filter((load) => load.postedRate).length,
+        fetchedAt: new Date().toISOString(),
+        note: loads.length
+          ? "Live Trucker Tools loads from the HaulDesk Companion Chrome extension."
+          : "HaulDesk Companion is connected. Trucker Tools is queried from the signed-in board tab when you click Scout Live Loads.",
+        badge: "LIVE",
+      },
+    };
+  }
   const session = truckerToolsSessionPublic();
   const loads = session.connected || session.phase === "syncing" ? truckerToolsSessionLoads() : [];
   const status: SourceStatus = {
@@ -536,10 +557,10 @@ function fetchTruckerTools(): { loads: RawLoad[]; status: SourceStatus } {
   return { loads, status };
 }
 
-async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}, preferExtension = false): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const connector = await datConnectorStatus(false);
   const session = datSessionPublic();
-  const sessionLoads = datSessionLoads();
+  const sessionLoads = preferExtension ? extensionDatLoads() : datSessionLoads();
   const status: SourceStatus = {
     id: "dat",
     board: "DAT One",
@@ -553,7 +574,15 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
     badge: connector.badge,
   };
   const loads: RawLoad[] = [];
-  if (session.connected || session.phase === "syncing") {
+  if (preferExtension) {
+    loads.push(...sessionLoads);
+    status.ok = true;
+    status.kind = "live";
+    status.badge = "LIVE";
+    status.note = sessionLoads.length
+      ? "Live DAT One loads from the HaulDesk Companion Chrome extension."
+      : "HaulDesk Companion is connected. DAT One is queried from the signed-in board tab when you click Scout Live Loads.";
+  } else if (session.connected || session.phase === "syncing") {
     loads.push(...sessionLoads);
     status.ok = session.connected;
     status.kind = "live";
@@ -565,7 +594,7 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
   } else if (session.busy || session.phase === "needs_2fa") {
     status.note = session.note;
   }
-  if (!connector.configured && !session.connected) {
+  if (!connector.configured && !session.connected && !preferExtension) {
     if (session.phase === "idle") {
       status.note = "DAT One is not connected. Sign in from Load Boards, or add DAT API credentials in App Secrets.";
     }
@@ -575,7 +604,7 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
     if (connector.configured && !queryDat) {
       const cachedDat = cachedLoads.filter((load) => load.source === "DAT One" && !loads.some((item) => item.id === load.id));
       for (const load of cachedDat) loads.push({ ...load, sourceKind: load.sourceKind === "live" ? "cached" : load.sourceKind });
-      if (!session.connected) {
+      if (!session.connected && !preferExtension) {
         status.note = "DAT One API credentials are configured. Click Scout Live Loads to query DAT One.";
         status.badge = "LIVE";
         status.ok = cachedDat.length > 0 || session.connected;
@@ -596,15 +625,15 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
     status.loads = loads.length;
     status.withRate = loads.filter((load) => load.postedRate).length;
     status.fetchedAt = new Date().toISOString();
-    status.note = session.connected
-      ? `${session.note} DAT API results are merged with the signed-in dashboard loads.`
+    status.note = preferExtension || session.connected
+      ? `${status.note} DAT API results are merged with the signed-in dashboard loads.`
       : "Live DAT One Freight Search results, normalized into the shared HaulDesk load schema.";
     return { loads, status };
   } catch (error) {
-    if (session.connected) {
+    if (preferExtension || session.connected) {
       status.loads = loads.length;
       status.withRate = loads.filter((load) => load.postedRate).length;
-      status.note = `${session.note} DAT API fetch failed: ${error instanceof Error ? error.message : "unknown error"}`;
+      status.note = `${status.note} DAT API fetch failed: ${error instanceof Error ? error.message : "unknown error"}`;
       return { loads, status };
     }
     status.ok = false;
@@ -634,6 +663,7 @@ export async function scoutLoads(options: {
   searchBackHours?: string | number;
   refresh?: boolean;
   queryDat?: boolean;
+  preferExtension?: boolean;
 }): Promise<ScoutResult> {
   const parsed = parseOrigin(options.origin) ?? { city: "Chicago", state: "IL" };
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
@@ -658,7 +688,8 @@ export async function scoutLoads(options: {
   const classCapsKey = serializeClassCaps(weightCap.byClass);
   const datSession = datSessionPublic();
   const truckerTools = truckerToolsSessionPublic();
-  const key = `v10|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}`;
+  const preferExtension = Boolean(options.preferExtension);
+  const key = `v11|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStoreStamp()}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
@@ -719,9 +750,10 @@ export async function scoutLoads(options: {
           maxWeightLbs: weightCap.overallLbs,
           searchBackHours,
         },
+        preferExtension,
       ),
     ]);
-    const truckerToolsResult = fetchTruckerTools();
+    const truckerToolsResult = fetchTruckerTools(preferExtension);
     const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads, ...truckerToolsResult.loads];
     const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status], cached);
     const coverageStatus: SourceStatus = {

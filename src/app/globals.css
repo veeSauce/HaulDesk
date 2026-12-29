@@ -149,6 +149,10 @@ a { color: var(--amber-2); }
 .load-board-main .badge { text-transform: none; letter-spacing: 0.01em; white-space: nowrap; }
 .load-board-note { margin: 0; }
 .load-board-disconnect { justify-self: start; padding: 4px 10px; }
+.extension-status .load-board-main { cursor: default; }
+.extension-actions { margin-top: 4px; }
+.extension-guide { margin: 10px 0 0; padding-left: 18px; }
+.extension-guide li { margin: 4px 0; }
 .board-modal { width: min(460px, 100%); }
 .board-tabs { margin-top: 12px; }
 @keyframes dat-spin { to { transform: rotate(360deg); } }
@@ -592,7 +596,7 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   background: rgba(6, 10, 16, 0.62);
   display: grid;
   place-items: center;
-  z-index: 50;
+  z-index: 70;
   padding: 16px;
 }
 .modal {

@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "HaulDesk Companion",
+  "version": "1.0.0",
+  "description": "Syncs signed-in Trucker Tools and DAT One loads into HaulDesk only when you ask.",
+  "permissions": ["tabs", "storage"],
+  "host_permissions": [
+    "https://haul-desk.apps.grok.bot/*",
+    "https://bookaload.truckertools.com/*",
+    "https://one.dat.com/*",
+    "http://127.0.0.1:43123/*",
+    "http://localhost:43123/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "HaulDesk Companion",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://haul-desk.apps.grok.bot/*",
+        "http://127.0.0.1:43123/*",
+        "http://localhost:43123/*"
+      ],
+      "js": ["hauldesk-bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://bookaload.truckertools.com/*"],
+      "js": ["page-hook-truckertools.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://bookaload.truckertools.com/*"],
+      "js": ["board-truckertools.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://one.dat.com/*"],
+      "js": ["page-hook-datone.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://one.dat.com/*"],
+      "js": ["board-datone.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
