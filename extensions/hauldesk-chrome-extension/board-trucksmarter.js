@@ -9,6 +9,7 @@
   let lastCapture = { capturedVia: "none", rawCount: 0, urls: [], rowCount: 0, note: "" };
   let activeRequestId = "";
   let scoutArmed = false;
+  let lastTrailerReport = { seen: [], selected: [], wanted: [] };
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
@@ -954,12 +955,32 @@
     F: ["Flatbed"],
     R: ["Reefer"],
     S: ["Dry Van", "Cargo Van"],
-    SB: ["Box Truck"],
+    SB: ["Box Truck", "Straight Truck"],
     N: ["Conestoga"],
-    C: ["Container"],
+    C: ["Container", "Intermodal"],
     D: ["Step Deck"],
     K: ["Gooseneck"],
     O: ["Power Only"],
+    T: ["Tanker"],
+  };
+
+  const TRAILER_ALIASES = {
+    "dry van": ["dry van", "van"],
+    van: ["dry van", "van"],
+    reefer: ["reefer"],
+    flatbed: ["flatbed"],
+    "power only": ["power only"],
+    "step deck": ["step deck"],
+    conestoga: ["conestoga"],
+    container: ["container", "intermodal"],
+    intermodal: ["container", "intermodal"],
+    "box truck": ["box truck", "straight truck", "straight box truck"],
+    "straight truck": ["box truck", "straight truck", "straight box truck"],
+    "straight box truck": ["box truck", "straight truck", "straight box truck"],
+    "cargo van": ["cargo van"],
+    gooseneck: ["gooseneck"],
+    "hot shot": ["hot shot"],
+    tanker: ["tanker"],
   };
 
   function trailerLabels(filters) {
@@ -1004,27 +1025,111 @@
 
   function trailerText() {
     const control = trailerControl();
-    return control ? controlLabel(control) : "";
+    if (!control) return "";
+    return (control.innerText || control.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function optionLabel(el) {
+    return (el && (el.innerText || el.textContent) || "").replace(/\s+/g, " ").trim();
+  }
+
+  function canonicalTrailerLabel(value) {
+    return String(value || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^\([^)]+\)\s*/, "")
+      .replace(/\s*\([^)]+\)$/, "")
+      .toLowerCase();
+  }
+
+  function trailerAliases(label) {
+    const wanted = canonicalTrailerLabel(label);
+    return TRAILER_ALIASES[wanted] || [wanted];
+  }
+
+  function isAllTrailerOption(el) {
+    return /^(all|any|any trailer|all trailers|all trailer types)$/i.test(canonicalTrailerLabel(optionLabel(el)));
+  }
+
+  function isTrailerOptionText(text) {
+    const label = canonicalTrailerLabel(text);
+    return isAllTrailerOption({ innerText: label, textContent: label })
+      || /^(dry van|van|reefer|flatbed|power only|step deck|conestoga|container|intermodal|box truck|straight truck|straight box truck|cargo van|gooseneck|hot shot|tanker|ltl|other)$/i.test(label);
+  }
+
+  function trailerPopoverRoot() {
+    return [...document.querySelectorAll('[role="listbox"], [class*="DallasSelectPopover"], [class*="popover"], [class*="Popover"]')]
+      .find((el) => visible(el) && [...el.querySelectorAll('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]')]
+        .some((option) => visible(option) && isTrailerOptionText(optionLabel(option)))) || null;
+  }
+
+  function isTrailerControlNode(el) {
+    const control = trailerControl();
+    return Boolean(el && control && (el === control || control.contains(el) || el.contains(control)));
   }
 
   function trailerOptionNodes() {
-    return suggestionNodes().filter((el) => /\((?:V|R|F|PO|SD|N|C|SB|CV|RGN|HS)\)|dry van|reefer|flatbed|power only|step deck|conestoga|container|box truck|cargo van|gooseneck|hot shot/i.test(el.innerText || el.textContent || ""));
+    const candidates = [...document.querySelectorAll('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]')]
+      .filter((el) => visible(el) && !isTrailerControlNode(el) && isTrailerOptionText(optionLabel(el)));
+    const roots = candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el)));
+    if (roots.length) return roots;
+    const root = trailerPopoverRoot();
+    if (!root) return [];
+    return [...root.querySelectorAll("button, label, li, div")]
+      .filter((el) => visible(el) && !isTrailerControlNode(el) && isTrailerOptionText(optionLabel(el)))
+      .filter((el, _index, list) => !list.some((other) => other !== el && other.contains(el) && isTrailerOptionText(optionLabel(other))));
+  }
+
+  function findTrailerOption(canonical) {
+    return trailerOptionNodes().find((el) => canonicalTrailerLabel(optionLabel(el)) === canonical) || null;
   }
 
   function optionSelected(el) {
     if (!el) return false;
-    if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-checked") === "true") return true;
-    if (el.querySelector('[aria-checked="true"], [data-selected="true"]')) return true;
-    return /M10 17L5 12L6\.41 10\.59L10 14\.17L17\.59 6\.58/.test(el.innerHTML || "");
+    const row = el.closest('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]') || el;
+    const input = row.matches('input[type="checkbox"], input[type="radio"]')
+      ? row
+      : row.querySelector('input[type="checkbox"], input[type="radio"]');
+    if (input) return Boolean(input.checked);
+    const html = row.innerHTML || "";
+    if (/M10 17L5 12L6\.41 10\.59L10 14\.17L17\.59 6\.58/.test(html)) return true;
+    if (/M19 5V19H5V5H19/.test(html)) return false;
+    const flagged = [row, ...row.querySelectorAll("[aria-checked], [aria-selected], [aria-pressed], [data-state], [data-selected]")];
+    for (const node of flagged) {
+      const checked = node.getAttribute("aria-checked") || node.getAttribute("aria-selected") || node.getAttribute("aria-pressed") || node.getAttribute("data-selected");
+      const state = node.getAttribute("data-state");
+      if (checked === "true" || state === "checked") return true;
+      if (checked === "false" || state === "unchecked") return false;
+    }
+    if (row.querySelector('svg[data-checked="true"], [data-selected="true"]')) return true;
+    return /\b(selected|checked)\b/i.test(String(row.className || ""));
   }
 
   function optionMatches(el, labels) {
-    const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-    return labels.some((label) => {
-      const wanted = label.toLowerCase();
-      if (wanted === "van" || wanted === "dry van") return /\bdry van\b|\(v\)\s*dry van|\bvan\b/.test(text) && !/cargo van/.test(text);
-      return text.includes(wanted);
-    });
+    if (isAllTrailerOption(el)) return false;
+    const got = canonicalTrailerLabel(optionLabel(el));
+    return labels.some((label) => trailerAliases(label).includes(got));
+  }
+
+  function trailerClickTarget(el) {
+    const row = el.closest('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]') || el;
+    return row.querySelector('input[type="checkbox"], input[type="radio"]') || row;
+  }
+
+  async function setTrailerCanonical(canonical, want) {
+    let option = findTrailerOption(canonical);
+    if (!option) return false;
+    if (optionSelected(option) === want) return true;
+    pointerClick(trailerClickTarget(option));
+    await sleep(180);
+    option = findTrailerOption(canonical);
+    if (option && optionSelected(option) === want) return true;
+    if (option && optionSelected(option) !== want) {
+      pointerClick(trailerClickTarget(option));
+      await sleep(180);
+      option = findTrailerOption(canonical);
+    }
+    return Boolean(option && optionSelected(option) === want);
   }
 
   async function openTrailerPicker() {
@@ -1041,51 +1146,102 @@
   }
 
   async function closeTrailerPicker() {
+    const apply = [...document.querySelectorAll("button, [role=button]")].find((el) => {
+      if (!visible(el)) return false;
+      if (!/^(apply|done|save)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim())) return false;
+      return Boolean(el.closest('[role="listbox"], [class*="Popover"], [class*="popover"], [class*="DallasSelect"]'));
+    });
+    if (apply) {
+      pointerClick(apply);
+      await sleep(200);
+      return;
+    }
     if (!trailerOptionNodes().length) return;
     const control = trailerControl();
     if (control) pointerClick(control);
-    pressKey(document.body, "Escape");
     await sleep(200);
   }
 
   function trailerStuck(labels) {
-    const text = trailerText().toLowerCase();
+    const text = trailerText();
     if (!labels.length) return true;
-    if (labels[0] === "ALL") return /\(\d+\)\s*trailer types|dry van|reefer|flatbed|box truck|power only/i.test(text);
-    if (/\(\d+\)\s*trailer types/i.test(text)) return true;
-    return labels.some((label) => text.includes(label.toLowerCase()) || (label === "Dry Van" && /\bvan\b/.test(text)));
+    if (!text || /select an option/i.test(text)) return false;
+    if (labels[0] === "ALL") {
+      const standardSeen = lastTrailerReport.seen.filter((label) => !isAllTrailerOption({ innerText: label, textContent: label }));
+      return lastTrailerReport.selected.length > 0
+        && (standardSeen.length === 0 || lastTrailerReport.selected.length >= standardSeen.length);
+    }
+    if (/\(\d+\)\s*trailer types/i.test(text)) {
+      return lastTrailerReport.selected.length > 0
+        && lastTrailerReport.selected.every((label) => optionMatches({ innerText: label, textContent: label }, labels));
+    }
+    const got = canonicalTrailerLabel(text);
+    return labels.some((label) => trailerAliases(label).includes(got));
+  }
+
+  function trailerNote() {
+    const seen = lastTrailerReport.seen.join(", ") || "none";
+    const selected = lastTrailerReport.selected.join(", ") || "none";
+    return `Trailer options seen: ${seen}. Trailer options selected: ${selected}.`;
   }
 
   async function pickTrailerTypes(filters) {
     const labels = trailerLabels(filters || {});
+    lastTrailerReport = { seen: [], selected: [], wanted: labels.slice() };
     if (!labels.length) return true;
     if (!(await openTrailerPicker())) return false;
-    const options = trailerOptionNodes();
+    let options = trailerOptionNodes();
     if (!options.length) return false;
+    lastTrailerReport.seen = options.map(optionLabel);
+    const initiallySelected = options.filter(optionSelected).map((el) => canonicalTrailerLabel(optionLabel(el)));
+
     if (labels[0] === "ALL") {
-      for (const option of options) {
-        if (!optionSelected(option)) {
-          pointerClick(option);
-          await sleep(80);
+      const allOption = options.find(isAllTrailerOption);
+      if (allOption) {
+        await setTrailerCanonical(canonicalTrailerLabel(optionLabel(allOption)), true);
+      } else {
+        for (const option of options) {
+          await setTrailerCanonical(canonicalTrailerLabel(optionLabel(option)), true);
         }
       }
     } else {
+      const matching = options.filter((option) => optionMatches(option, labels));
+      if (!matching.length) {
+        lastTrailerReport.selected = options.filter(optionSelected).map(optionLabel);
+        await closeTrailerPicker();
+        return initiallySelected.length > 0;
+      }
       for (const option of options) {
-        const shouldSelect = optionMatches(option, labels);
-        if (shouldSelect !== optionSelected(option)) {
-          pointerClick(option);
-          await sleep(80);
-        }
+        const canonical = canonicalTrailerLabel(optionLabel(option));
+        const current = findTrailerOption(canonical) || option;
+        const selected = optionSelected(current);
+        const want = optionMatches(current, labels);
+        if (want && !selected) await setTrailerCanonical(canonical, true);
+        else if (!want && selected) await setTrailerCanonical(canonical, false);
       }
     }
-    const matched = trailerOptionNodes();
+
+    options = trailerOptionNodes();
+    let selected = options.filter(optionSelected);
+    if (!selected.length) {
+      const primary = labels[0] === "ALL"
+        ? options.find((el) => !isAllTrailerOption(el))
+        : options.find((el) => optionMatches(el, labels));
+      if (primary) await setTrailerCanonical(canonicalTrailerLabel(optionLabel(primary)), true);
+      else {
+        for (const canonical of initiallySelected) await setTrailerCanonical(canonical, true);
+      }
+      options = trailerOptionNodes();
+      selected = options.filter(optionSelected);
+    }
+    lastTrailerReport.selected = selected.map(optionLabel);
     const selectedOk = labels[0] === "ALL"
-      ? matched.length > 0 && matched.every(optionSelected)
-      : matched.some((option) => optionMatches(option, labels) && optionSelected(option))
-        && matched.filter((option) => !optionMatches(option, labels)).every((option) => !optionSelected(option));
+      ? selected.length > 0 && (options.some(isAllTrailerOption) ? selected.some(isAllTrailerOption) || selected.length === options.length : selected.length === options.filter((el) => !isAllTrailerOption(el)).length)
+      : selected.some((option) => optionMatches(option, labels))
+        && selected.every((option) => optionMatches(option, labels));
     await closeTrailerPicker();
     await sleep(200);
-    return selectedOk || trailerStuck(labels);
+    return selectedOk && selected.length > 0;
   }
 
   async function waitForSearchForm() {
@@ -1261,7 +1417,11 @@
     }
     await waitForLoads(0);
     const loads = capturedLoads();
-    const note = captureNote(loads, notes.join(" "));
+    const trailerExtra = loads.length ? "" : trailerNote();
+    if (!loads.length && trailerExtra) {
+      lastCapture = { ...lastCapture, note: [lastCapture.note, trailerExtra].filter(Boolean).join(" ") };
+    }
+    const note = captureNote(loads, [notes.join(" "), trailerExtra].filter(Boolean).join(" "));
     pushLoads(loads, activeRequestId, lastCapture.capturedVia, "scout", note);
     scoutArmed = false;
     return { loads, meta: lastCapture, note };
