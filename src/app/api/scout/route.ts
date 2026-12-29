@@ -2,6 +2,7 @@ import { requireIdentity } from "../../../../cursor/identity";
 import { refreshAgentWatch } from "@/lib/agent";
 import { logEvent } from "@/lib/ops";
 import { latestScout, scoutLoads } from "@/lib/scout";
+import { runAsViewer } from "@/lib/viewer";
 import { parseIsoDate, parseLoadType, parsePositiveNumber, parseSearchBackHours } from "@/lib/search-filters";
 
 export const dynamic = "force-dynamic";
@@ -34,8 +35,9 @@ export async function GET(request: Request) {
   const identity = await requireIdentity(request);
   if (identity instanceof Response) return identity;
   try {
+    return await runAsViewer(identity.sub, async () => {
     if (!refresh && !preferExtension) {
-      const cached = await latestScout();
+      const cached = await latestScout(identity.sub);
       if (
         cached &&
         cached.origin.toLowerCase() === origin.toLowerCase() &&
@@ -85,6 +87,7 @@ export async function GET(request: Request) {
     );
     await refreshAgentWatch().catch(() => undefined);
     return Response.json(result, { headers: { "cache-control": "no-store" } });
+    });
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "Scout failed" },

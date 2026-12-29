@@ -1,9 +1,12 @@
 import { datSessionStatus } from "@/lib/dat-session";
+import { withViewer } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export async function GET() {
-  const status = await datSessionStatus();
-  return Response.json({ status }, { headers: { "cache-control": "private, no-store" } });
+export async function GET(request: Request) {
+  return withViewer(request, async () => {
+    const status = await datSessionStatus();
+    return Response.json({ status }, { headers: { "cache-control": "private, no-store" } });
+  });
 }

@@ -1,6 +1,7 @@
 import { lookupCarrier, parseCarrierQuery } from "@/lib/fmcsa";
 import { liveFleet, logEvent, recentEvents } from "@/lib/ops";
 import { latestScout, scoutLoads } from "@/lib/scout";
+import { currentViewer } from "@/lib/viewer";
 import type { LiveDriver, LoadRecord, ScoutResult } from "@/lib/types";
 
 type AgentAnswer = {
@@ -20,7 +21,8 @@ function describeLoad(load: LoadRecord): string {
 }
 
 async function ensureScout(): Promise<ScoutResult> {
-  return (await latestScout()) ?? scoutLoads({ origin: "Chicago, IL", equipment: "V", targetRpm: 2.25, maxDeadhead: 100 });
+  const owner = currentViewer();
+  return (await latestScout(owner)) ?? scoutLoads({ origin: "Chicago, IL", equipment: "V", targetRpm: 2.25, maxDeadhead: 100, owner });
 }
 
 function filterLoads(loads: LoadRecord[], query: string): LoadRecord[] {

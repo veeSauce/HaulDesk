@@ -1,11 +1,13 @@
 import { connectBoard } from "@/lib/board-session";
 import { loadBoardById } from "@/lib/load-boards";
 import { startTruckerToolsLogin } from "@/lib/trucker-tools-session";
+import { withViewer } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  return withViewer(request, async () => {
   try {
     const body = (await request.json()) as { id?: string; username?: string; email?: string; password?: string };
     const id = String(body.id ?? "").trim();
@@ -28,4 +30,5 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: "Could not start that load board sign-in." }, { status: 400, headers: { "cache-control": "private, no-store" } });
   }
+  });
 }

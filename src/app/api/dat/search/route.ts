@@ -1,4 +1,5 @@
 import { refreshDatSession, type DatSearchParams } from "@/lib/dat-session";
+import { withViewer } from "@/lib/viewer";
 import { EQUIPMENT_CLASSES, parseEquipmentSelection } from "@/lib/equipment";
 import { parseIsoDate, parseLoadType, parsePositiveNumber, parseSearchBackHours } from "@/lib/search-filters";
 
@@ -26,6 +27,7 @@ const DAT_EQUIPMENT_LABELS: Record<string, string> = {
 };
 
 export async function POST(request: Request) {
+  return withViewer(request, async () => {
   const body = (await request.json().catch(() => ({}))) as Partial<DatSearchParams> & Record<string, unknown>;
   const maxWeight = Number(body.maxWeightLbs);
   const deadhead = Number(body.maxDeadhead);
@@ -54,4 +56,5 @@ export async function POST(request: Request) {
   };
   const status = await refreshDatSession(params);
   return Response.json({ status }, { status: 202, headers: { "cache-control": "private, no-store" } });
+  });
 }

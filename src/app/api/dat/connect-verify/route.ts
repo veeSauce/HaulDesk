@@ -1,9 +1,11 @@
 import { submitDatCode } from "@/lib/dat-session";
+import { withViewer } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  return withViewer(request, async () => {
   try {
     const body = (await request.json()) as { code?: string };
     const code = String(body.code ?? "").trim().slice(0, 16);
@@ -16,4 +18,5 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: "Could not submit the DAT One verification code." }, { status: 400, headers: { "cache-control": "private, no-store" } });
   }
+  });
 }

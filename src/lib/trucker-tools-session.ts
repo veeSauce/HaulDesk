@@ -6,6 +6,7 @@ import path from "node:path";
 import { extractEmail } from "@/lib/pick-email";
 import { money, num, titleCase } from "@/lib/score";
 import type { LoadTypeFilter } from "@/lib/search-filters";
+import { currentViewer } from "@/lib/viewer";
 
 export type TruckerToolsPhase =
   | "idle"
@@ -108,14 +109,14 @@ const ALLOWED_HOSTS = new Set(["bookaload.truckertools.com", "auth.truckertools.
 const LOGIN_URL = "https://bookaload.truckertools.com/login";
 const LOADS_URL = "https://bookaload.truckertools.com/loads";
 
-const memory = globalThis as unknown as { truckerToolsSession?: SessionState };
+const memory = globalThis as unknown as { truckerToolsSessions?: Map<string, SessionState> };
 
 function nowIso() {
   return new Date().toISOString();
 }
 
-function state(): SessionState {
-  memory.truckerToolsSession ??= {
+function emptyState(): SessionState {
+  return {
     phase: "idle",
     note: "Trucker Tools is not connected.",
     loads: [],
@@ -132,7 +133,16 @@ function state(): SessionState {
     jobId: 0,
     attempts: [],
   };
-  return memory.truckerToolsSession;
+}
+
+function state(): SessionState {
+  const owner = currentViewer();
+  memory.truckerToolsSessions ??= new Map();
+  const existing = memory.truckerToolsSessions.get(owner);
+  if (existing) return existing;
+  const created = emptyState();
+  memory.truckerToolsSessions.set(owner, created);
+  return created;
 }
 
 function setPhase(phase: TruckerToolsPhase, note: string, needsCode = false) {

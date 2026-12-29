@@ -1,4 +1,5 @@
 import { loadBoardById, type LoadBoard } from "@/lib/load-boards";
+import { currentViewer } from "@/lib/viewer";
 
 export type BoardConnectStatus = {
   id: string;
@@ -14,6 +15,10 @@ type BoardMemory = {
 };
 
 const sessions = new Map<string, BoardMemory>();
+
+function sessionKey(id: string) {
+  return `${currentViewer()}\n${id}`;
+}
 const attempts: number[] = [];
 
 function nowIso() {
@@ -65,19 +70,21 @@ async function probe(url: string): Promise<{ status: number; body: string; final
 }
 
 export function boardSessionPublic(id: string): BoardConnectStatus {
-  const current = sessions.get(id);
+  const current = sessions.get(sessionKey(id));
   if (current) return current.status;
   return publicStatus(id, false, "Not connected.");
 }
 
 export function allBoardSessions(): BoardConnectStatus[] {
-  return [...sessions.values()].map((item) => item.status);
+  const prefix = `${currentViewer()}\n`;
+  return [...sessions.entries()].filter(([key]) => key.startsWith(prefix)).map(([, item]) => item.status);
 }
 
 export function disconnectBoard(id: string): BoardConnectStatus {
-  const current = sessions.get(id);
+  const key = sessionKey(id);
+  const current = sessions.get(key);
   if (current) current.password = "";
-  sessions.delete(id);
+  sessions.delete(key);
   return publicStatus(id, false, "Disconnected. The in-memory login was cleared.");
 }
 
@@ -96,7 +103,7 @@ export async function connectBoard(id: string, username: string, password: strin
     password,
     status: publicStatus(id, false, `Checking ${board.name} sign-in.`),
   };
-  sessions.set(id, memory);
+  sessions.set(sessionKey(id), memory);
 
   try {
     if (board.id === "amazonrelay" || board.id === "uberfreight") {

@@ -8,6 +8,7 @@ import { extractEmail } from "@/lib/pick-email";
 import { formatUsDate } from "@/lib/pickup";
 import { money, num, titleCase } from "@/lib/score";
 import { parseAgeMinutes, type LoadTypeFilter } from "@/lib/search-filters";
+import { currentViewer } from "@/lib/viewer";
 
 export type DatSessionPhase =
   | "idle"
@@ -64,14 +65,14 @@ const CHROME_CANDIDATES = [
 
 const ALLOWED_PAGE_HOSTS = new Set(["one.dat.com", "login.dat.com"]);
 
-const memory = globalThis as unknown as { datLoginSession?: SessionState };
+const memory = globalThis as unknown as { datLoginSessions?: Map<string, SessionState> };
 
 function nowIso() {
   return new Date().toISOString();
 }
 
-function state(): SessionState {
-  memory.datLoginSession ??= {
+function emptyState(): SessionState {
+  return {
     phase: "idle",
     note: "DAT One is not connected.",
     loads: [],
@@ -88,7 +89,16 @@ function state(): SessionState {
     jobId: 0,
     attempts: [],
   };
-  return memory.datLoginSession;
+}
+
+function state(): SessionState {
+  const owner = currentViewer();
+  memory.datLoginSessions ??= new Map();
+  const existing = memory.datLoginSessions.get(owner);
+  if (existing) return existing;
+  const created = emptyState();
+  memory.datLoginSessions.set(owner, created);
+  return created;
 }
 
 function setPhase(phase: DatSessionPhase, note: string, needsCode = false) {

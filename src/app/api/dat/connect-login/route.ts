@@ -1,9 +1,11 @@
 import { startDatLogin } from "@/lib/dat-session";
+import { withViewer } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  return withViewer(request, async () => {
   try {
     const body = (await request.json()) as { email?: string; username?: string; password?: string };
     const email = String(body.email ?? body.username ?? "").trim().slice(0, 200);
@@ -17,4 +19,5 @@ export async function POST(request: Request) {
   } catch {
     return Response.json({ error: "Could not start the DAT One login." }, { status: 400, headers: { "cache-control": "private, no-store" } });
   }
+  });
 }

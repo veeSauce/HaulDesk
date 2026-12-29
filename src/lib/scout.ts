@@ -57,10 +57,9 @@ type RawLoad = Omit<
 > & { equipmentGroup?: string };
 
 const memory = globalThis as unknown as {
-  scoutMemo?: { key: string; at: number; result: ScoutResult };
-  scoutInflight?: Promise<ScoutResult>;
-  scoutInflightKey?: string;
-  scoutGeneration?: number;
+  scoutMemos?: Map<string, { key: string; at: number; result: ScoutResult }>;
+  scoutInflights?: Map<string, Promise<ScoutResult>>;
+  scoutGenerations?: Map<string, number>;
 };
 
 function decodeHtml(value: string): string {
@@ -457,18 +456,20 @@ function enrich(
     .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
 }
 
-async function readCache(): Promise<ScoutResult | null> {
-  const rows = await sql<{ payload: ScoutResult }>("select payload from scout_cache where id = 1");
+async function readCache(owner: string): Promise<ScoutResult | null> {
+  if (!owner) return null;
+  const rows = await sql<{ payload: ScoutResult }>("select payload from scout_cache_owner where owner = $1", [owner]);
   return rows[0]?.payload ?? null;
 }
 
-async function writeCache(result: ScoutResult) {
+async function writeCache(owner: string, result: ScoutResult) {
+  if (!owner) return;
   await sql(
-    `insert into scout_cache (id, origin, equipment, fetched_at, payload)
-     values (1, $1, $2, $3, $4::jsonb)
-     on conflict (id) do update set origin = excluded.origin, equipment = excluded.equipment,
+    `insert into scout_cache_owner (owner, origin, equipment, fetched_at, payload)
+     values ($1, $2, $3, $4, $5::jsonb)
+     on conflict (owner) do update set origin = excluded.origin, equipment = excluded.equipment,
        fetched_at = excluded.fetched_at, payload = excluded.payload`,
-    [result.origin, result.equipment, result.fetchedAt, JSON.stringify(result)],
+    [owner, result.origin, result.equipment, result.fetchedAt, JSON.stringify(result)],
   );
 }
 
@@ -693,17 +694,22 @@ export async function scoutLoads(options: {
   const preferExtension = Boolean(options.preferExtension);
   const owner = String(options.owner || "");
   const extensionStamp = preferExtension && owner ? await extensionStoreStamp(owner) : "";
-  const key = `v11|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
+  const key = `v11|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
   const now = Date.now();
-  if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
-    return memory.scoutMemo.result;
+  memory.scoutMemos ??= new Map();
+  memory.scoutInflights ??= new Map();
+  memory.scoutGenerations ??= new Map();
+  const memo = owner ? memory.scoutMemos.get(owner) : undefined;
+  if (!options.refresh && memo && memo.key === key && now - memo.at < 90_000) {
+    return memo.result;
   }
-  if (memory.scoutInflight && memory.scoutInflightKey === key && !options.refresh) return memory.scoutInflight;
+  const inflight = owner ? memory.scoutInflights.get(owner) : undefined;
+  if (inflight && !options.refresh) return inflight;
 
-  const generation = (memory.scoutGeneration ?? 0) + 1;
-  memory.scoutGeneration = generation;
+  const generation = (memory.scoutGenerations.get(owner) ?? 0) + 1;
+  memory.scoutGenerations.set(owner, generation);
   const run = (async () => {
-    const cached = await readCache().catch(() => null);
+    const cached = await readCache(owner).catch(() => null);
     if (
       !options.refresh &&
       !preferExtension &&
@@ -727,7 +733,7 @@ export async function scoutLoads(options: {
       cached.pickupSchema === 2 &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
     ) {
-      memory.scoutMemo = { key, at: Date.now(), result: cached };
+      if (owner) memory.scoutMemos?.set(owner, { key, at: Date.now(), result: cached });
       return cached;
     }
 
@@ -889,22 +895,22 @@ export async function scoutLoads(options: {
           : merged.duplicatesMerged,
       },
     };
-    if (generation === memory.scoutGeneration) {
-      await writeCache(result).catch(() => undefined);
-      memory.scoutMemo = { key, at: Date.now(), result };
+    if (generation === memory.scoutGenerations?.get(owner)) {
+      await writeCache(owner, result).catch(() => undefined);
+      if (owner) memory.scoutMemos?.set(owner, { key, at: Date.now(), result });
     }
     return result;
   })();
 
-  memory.scoutInflightKey = key;
-  memory.scoutInflight = run.finally(() => {
-    memory.scoutInflight = undefined;
-    memory.scoutInflightKey = undefined;
+  const pending = run.finally(() => {
+    if (memory.scoutInflights?.get(owner) === pending) memory.scoutInflights.delete(owner);
   });
-  return memory.scoutInflight;
+  if (owner) memory.scoutInflights.set(owner, pending);
+  return pending;
 }
 
-export async function latestScout(): Promise<ScoutResult | null> {
-  if (memory.scoutMemo) return memory.scoutMemo.result;
-  return readCache();
+export async function latestScout(owner: string): Promise<ScoutResult | null> {
+  const memo = owner ? memory.scoutMemos?.get(owner) : undefined;
+  if (memo) return memo.result;
+  return readCache(owner);
 }

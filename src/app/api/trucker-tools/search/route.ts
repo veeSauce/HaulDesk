@@ -1,6 +1,7 @@
 import { EQUIPMENT_CLASSES, parseEquipmentSelection } from "@/lib/equipment";
 import { parseIsoDate, parseLoadType, parsePositiveNumber } from "@/lib/search-filters";
 import { refreshTruckerToolsSession, type TruckerToolsSearchParams } from "@/lib/trucker-tools-session";
+import { withViewer } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,6 +27,7 @@ function text(value: unknown, max: number) {
 }
 
 export async function POST(request: Request) {
+  return withViewer(request, async () => {
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const maxWeight = Number(body.maxWeightLbs);
   const deadhead = Number(body.maxDeadhead);
@@ -48,4 +50,5 @@ export async function POST(request: Request) {
   };
   const status = await refreshTruckerToolsSession(params);
   return Response.json({ status }, { status: 202, headers: { "cache-control": "private, no-store" } });
+  });
 }
