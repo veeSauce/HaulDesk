@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HaulDesk Companion",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Syncs signed-in Trucker Tools and DAT One loads into HaulDesk only when you ask.",
   "permissions": ["tabs", "storage"],
   "host_permissions": [

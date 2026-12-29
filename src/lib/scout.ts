@@ -516,9 +516,9 @@ function sourceMatch(source: string, id: string): boolean {
   return false;
 }
 
-function fetchTruckerTools(preferExtension = false): { loads: RawLoad[]; status: SourceStatus } {
+async function fetchTruckerTools(preferExtension = false, owner = ""): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   if (preferExtension) {
-    const loads = extensionTruckerToolsLoads();
+    const loads = owner ? await extensionTruckerToolsLoads(owner) : [];
     return {
       loads,
       status: {
@@ -558,10 +558,10 @@ function fetchTruckerTools(preferExtension = false): { loads: RawLoad[]; status:
   return { loads, status };
 }
 
-async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}, preferExtension = false): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}, preferExtension = false, owner = ""): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const connector = await datConnectorStatus(false);
   const session = datSessionPublic();
-  const sessionLoads = preferExtension ? extensionDatLoads() : datSessionLoads();
+  const sessionLoads = preferExtension ? (owner ? await extensionDatLoads(owner) : []) : datSessionLoads();
   const status: SourceStatus = {
     id: "dat",
     board: "DAT One",
@@ -665,6 +665,7 @@ export async function scoutLoads(options: {
   refresh?: boolean;
   queryDat?: boolean;
   preferExtension?: boolean;
+  owner?: string;
 }): Promise<ScoutResult> {
   const parsed = parseOrigin(options.origin) ?? { city: "Chicago", state: "IL" };
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
@@ -690,7 +691,9 @@ export async function scoutLoads(options: {
   const datSession = datSessionPublic();
   const truckerTools = truckerToolsSessionPublic();
   const preferExtension = Boolean(options.preferExtension);
-  const key = `v11|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStoreStamp()}`;
+  const owner = String(options.owner || "");
+  const extensionStamp = preferExtension && owner ? await extensionStoreStamp(owner) : "";
+  const key = `v11|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
   const now = Date.now();
   if (!options.refresh && memory.scoutMemo && memory.scoutMemo.key === key && now - memory.scoutMemo.at < 90_000) {
     return memory.scoutMemo.result;
@@ -703,6 +706,7 @@ export async function scoutLoads(options: {
     const cached = await readCache().catch(() => null);
     if (
       !options.refresh &&
+      !preferExtension &&
       cached &&
       cached.origin === origin &&
       cached.equipment === equipmentKey &&
@@ -754,9 +758,10 @@ export async function scoutLoads(options: {
           searchBackHours,
         },
         preferExtension,
+        owner,
       ),
     ]);
-    const truckerToolsResult = fetchTruckerTools(preferExtension);
+    const truckerToolsResult = await fetchTruckerTools(preferExtension, owner);
     const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads, ...truckerToolsResult.loads];
     const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status], cached);
     const coverageStatus: SourceStatus = {

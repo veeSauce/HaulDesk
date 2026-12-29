@@ -46,6 +46,7 @@ import { applyDestinationPreference } from "@/lib/destination";
 import type { LoadBoard } from "@/lib/load-boards";
 import { formatPickupDate, formatUsDate, todayIsoDate } from "@/lib/pickup";
 import { applyScoutSearchFilters, isBoardLoad, parseLoadType } from "@/lib/search-filters";
+import { mergeExtensionLoads, previewExtensionLoads } from "@/lib/extension-preview";
 import type {
   CarrierRecord,
   DriverMilestone,
@@ -289,6 +290,39 @@ export function AppShell() {
 
   const scoutRequestRef = useRef(0);
   const extensionPushRef = useRef("");
+  const extensionHeldRef = useRef<LoadRecord[]>([]);
+  const scoutSeedRef = useRef({ origin, equipment, targetRpm, maxDeadhead });
+  scoutSeedRef.current = { origin, equipment, targetRpm, maxDeadhead };
+
+  const showExtensionLoads = useCallback((preview: LoadRecord[]) => {
+    if (!preview.length) return;
+    extensionHeldRef.current = preview;
+    setFilterSource("all");
+    setScout((current) => {
+      if (current) return mergeExtensionLoads(current, preview);
+      const seed = scoutSeedRef.current;
+      return {
+        fetchedAt: new Date().toISOString(),
+        origin: seed.origin,
+        equipment: seed.equipment,
+        targetRpm: Number(seed.targetRpm) || 2.25,
+        maxDeadhead: Number(seed.maxDeadhead) || 150,
+        truck: null,
+        sources: [],
+        loads: preview,
+        topPicks: preview.slice(0, 5),
+        summary: {
+          total: preview.length,
+          withRate: preview.filter((load) => load.postedRate).length,
+          liveLoads: preview.filter((load) => load.sourceKind === "live").length,
+          sampleLoads: 0,
+          topAllInRpm: null,
+          targetMatches: 0,
+          duplicatesMerged: 0,
+        },
+      };
+    });
+  }, []);
   const loadScout = useCallback(async (refresh: boolean, queryDat = false) => {
     const requestId = ++scoutRequestRef.current;
     setScouting(true);
@@ -320,7 +354,7 @@ export function AppShell() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scout failed");
       if (requestId !== scoutRequestRef.current) return;
-      setScout(data);
+      setScout(mergeExtensionLoads(data, extensionHeldRef.current));
       await loadDatConnector();
     } catch (err) {
       if (requestId !== scoutRequestRef.current) return;
@@ -563,14 +597,24 @@ export function AppShell() {
           const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
           const ttCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
           const blocked = notes.some((note) => /login wall|not signed in|did not answer|no trucker tools tab/i.test(note));
+          const preview = previewExtensionLoads(synced);
+          if (preview.length) showExtensionLoads(preview);
           if (result.error && synced.length === 0) {
             setExtensionSyncNote(result.error);
           } else if (!(blocked && synced.length === 0)) {
-            await syncExtensionLoads(synced, sources);
+            try {
+              const saved = await syncExtensionLoads(synced, sources);
+              if (saved.rejected) setError(`HaulDesk kept ${saved.accepted ?? preview.length} extension loads and could not read ${saved.rejected}.`);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Could not save synced loads.");
+              setExtensionSyncNote(err instanceof Error ? err.message : "Could not save synced loads.");
+            }
           }
-          const ttNote = notes.find((note) => /trucker tools/i.test(note))
-            || result.meta?.note
-            || (boards.includes("truckertools") ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
+          const ttNote = preview.filter((load) => load.source === "Trucker Tools").length
+            ? `Trucker Tools: ${preview.filter((load) => load.source === "Trucker Tools").length} live load${preview.filter((load) => load.source === "Trucker Tools").length === 1 ? "" : "s"} synced and showing in table.`
+            : notes.find((note) => /trucker tools/i.test(note))
+              || result.meta?.note
+              || (boards.includes("truckertools") ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
           if (!(result.error && synced.length === 0)) setExtensionSyncNote(ttNote || notes.join(" "));
           if (result.error) setDatToast(result.error);
           else if (ttNote) setDatToast(ttNote);
@@ -615,7 +659,7 @@ export function AppShell() {
       }
     }
     await loadScout(true, true);
-  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
+  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, showExtensionLoads, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -788,9 +832,24 @@ export function AppShell() {
         const stamp = `${payload.requestId || ""}|${payload.pushedAt || ""}|${loads.length}|${note}`;
         if (stamp === extensionPushRef.current) return;
         extensionPushRef.current = stamp;
+        const preview = previewExtensionLoads(loads);
+        if (preview.length) {
+          showExtensionLoads(preview);
+          const ttShown = preview.filter((load) => load.source === "Trucker Tools").length;
+          if (ttShown) setExtensionSyncNote(`Trucker Tools: ${ttShown} live load${ttShown === 1 ? "" : "s"} synced and showing in table.`);
+        }
         syncExtensionLoads(loads, sources.length ? sources : undefined)
-          .then(() => loadScout(true, true))
-          .catch((err) => setError(err instanceof Error ? err.message : "Could not merge synced loads."));
+          .then((saved) => {
+            const savedPreview = previewExtensionLoads(Array.isArray(saved.loads) ? saved.loads : loads);
+            if (savedPreview.length) showExtensionLoads(savedPreview);
+            if (saved.rejected) setError(`HaulDesk kept ${saved.accepted ?? preview.length} extension loads and could not read ${saved.rejected}.`);
+            return loadScout(true, true);
+          })
+          .catch((err) => {
+            const message = err instanceof Error ? err.message : "Could not merge synced loads.";
+            setError(message);
+            setExtensionSyncNote(message);
+          });
       }
     };
     window.addEventListener("message", onMessage);
@@ -812,7 +871,7 @@ export function AppShell() {
       window.clearTimeout(probe);
       window.clearInterval(poll);
     };
-  }, [loadScout]);
+  }, [loadScout, showExtensionLoads]);
 
   useEffect(() => {
     if (!extensionConnected) return;
@@ -865,19 +924,21 @@ export function AppShell() {
 
   const loads = useMemo(() => {
     const rows = destinationView.loads;
-    return rows.filter((load) => {
+    const visible = rows.filter((load) => {
       const boardLoad = isBoardLoad(load);
-      if (!boardLoad && filterOrigin && !`${load.originCity} ${load.originState}`.toLowerCase().includes(filterOrigin.toLowerCase())) return false;
-      if (!boardLoad && !loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)) return false;
-      if (!boardLoad && filterEquip !== "all" && load.equipmentClass !== filterEquip && load.equipmentGroup !== filterEquip) return false;
-      if (!boardLoad && filterRpm && (load.allInRpm ?? 0) < Number(filterRpm)) return false;
-      if (!boardLoad && filterDh && (load.deadheadMiles ?? 9999) > Number(filterDh)) return false;
+      if (boardLoad) return true;
+      if (filterOrigin && !`${load.originCity} ${load.originState}`.toLowerCase().includes(filterOrigin.toLowerCase())) return false;
+      if (!loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)) return false;
+      if (filterEquip !== "all" && load.equipmentClass !== filterEquip && load.equipmentGroup !== filterEquip) return false;
+      if (filterRpm && (load.allInRpm ?? 0) < Number(filterRpm)) return false;
+      if (filterDh && (load.deadheadMiles ?? 9999) > Number(filterDh)) return false;
       if (filterSource !== "all") {
         const boards = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
         if (!boards.includes(filterSource)) return false;
       }
       return true;
     });
+    return [...visible.filter((load) => isBoardLoad(load)), ...visible.filter((load) => !isBoardLoad(load))];
   }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, equipmentCodes, equipmentMode, weightCap]);
 
   const topPicks = ((preferredDest.trim() && !destinationView.error) || dateStart || dateEnd

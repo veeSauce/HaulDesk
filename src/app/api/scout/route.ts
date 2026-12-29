@@ -1,3 +1,4 @@
+import { requireIdentity } from "../../../../cursor/identity";
 import { refreshAgentWatch } from "@/lib/agent";
 import { logEvent } from "@/lib/ops";
 import { latestScout, scoutLoads } from "@/lib/scout";
@@ -30,8 +31,10 @@ export async function GET(request: Request) {
   const searchBackHours = parseSearchBackHours(url.searchParams.get("searchBackHours"));
   const queryDat = url.searchParams.get("queryDat") === "1";
   const preferExtension = url.searchParams.get("extension") === "1";
+  const identity = await requireIdentity(request);
+  if (identity instanceof Response) return identity;
   try {
-    if (!refresh) {
+    if (!refresh && !preferExtension) {
       const cached = await latestScout();
       if (
         cached &&
@@ -72,6 +75,7 @@ export async function GET(request: Request) {
       refresh: true,
       queryDat,
       preferExtension,
+      owner: identity.sub,
     });
     const live = result.sources.filter((s) => s.kind === "live" && s.ok).map((s) => s.board);
     await logEvent(

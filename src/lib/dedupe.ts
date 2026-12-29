@@ -238,7 +238,12 @@ export function mergeCrossPlatformLoads(loads: LoadRecord[]): { loads: LoadRecor
   for (const indexes of groups.values()) {
     const members = indexes.map((index) => loads[index]);
     const sources = members.flatMap((load) => load.seenOn?.length ? load.seenOn : [load.source]);
-    let keep = members.reduce((best, load) => (richness(load) > richness(best) ? load : best));
+    const boardLive = (load: LoadRecord) => (load.source === "Trucker Tools" || load.source === "DAT One") && load.sourceKind === "live";
+    let keep = members.reduce((best, load) => {
+      if (boardLive(load) && !boardLive(best)) return load;
+      if (!boardLive(load) && boardLive(best)) return best;
+      return richness(load) > richness(best) ? load : best;
+    });
     for (const member of members) {
       if (member === keep) continue;
       keep = fillFrom(keep, member);

@@ -1,9 +1,12 @@
+import { requireIdentity } from "../../../../../cursor/identity";
 import { extensionLoadsPublic, replaceExtensionLoads, sanitizeExtensionLoad, setExtensionActive } from "@/lib/extension-loads";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  const identity = await requireIdentity(request);
+  if (identity instanceof Response) return identity;
   const body = (await request.json().catch(() => ({}))) as {
     loads?: unknown;
     sources?: unknown;
@@ -11,21 +14,31 @@ export async function POST(request: Request) {
     clear?: unknown;
   };
   if (body.extensionActive === false || body.clear === true) {
-    setExtensionActive(false);
-    return Response.json({ ok: true, status: extensionLoadsPublic() }, { headers: { "cache-control": "private, no-store" } });
+    await setExtensionActive(identity.sub, false);
+    return Response.json({ ok: true, accepted: 0, rejected: 0, loads: [], status: await extensionLoadsPublic(identity.sub) }, { headers: { "cache-control": "private, no-store" } });
   }
   const rawLoads = Array.isArray(body.loads) ? body.loads.slice(0, 200) : [];
   const loads = rawLoads.map(sanitizeExtensionLoad).filter((load): load is NonNullable<typeof load> => Boolean(load));
   const sources = Array.isArray(body.sources)
     ? body.sources.filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools")
     : undefined;
-  replaceExtensionLoads(loads, sources);
+  const stored = await replaceExtensionLoads(identity.sub, loads, sources);
+  const merged = [...stored.dat.loads, ...stored.truckertools.loads];
   return Response.json(
-    { ok: true, accepted: loads.length, status: extensionLoadsPublic() },
+    {
+      ok: true,
+      accepted: loads.length,
+      rejected: rawLoads.length - loads.length,
+      loads: merged,
+      status: await extensionLoadsPublic(identity.sub),
+    },
     { headers: { "cache-control": "private, no-store" } },
   );
 }
 
-export async function GET() {
-  return Response.json({ status: extensionLoadsPublic() }, { headers: { "cache-control": "private, no-store" } });
+export async function GET(request: Request) {
+  const identity = await requireIdentity(request);
+  if (identity instanceof Response) return identity;
+  const status = await extensionLoadsPublic(identity.sub);
+  return Response.json({ status, loads: status.loads }, { headers: { "cache-control": "private, no-store" } });
 }

@@ -1,0 +1,190 @@
+export type ExtensionLoad = {
+  id: string;
+  source: "DAT One" | "Trucker Tools";
+  sourceId: string;
+  sourceUrl: string;
+  sourceKind: "live";
+  originCity: string;
+  originState: string;
+  destCity: string;
+  destState: string;
+  equipment: string;
+  loadSize: string;
+  weightLbs: number | null;
+  lengthFt: number | null;
+  lengthLabel: string;
+  commodity: string;
+  pickupDate: string;
+  loadedMiles: number | null;
+  loadedMilesBasis: string;
+  postedRate: number | null;
+  rateNote: string;
+  broker: string;
+  brokerEmail?: string;
+  brokerPhone?: string;
+  brokerMc?: string;
+  brokerDot?: string;
+  destDeadheadMiles?: number | null;
+  ageMinutes?: number | null;
+  ageLabel?: string;
+  capacity?: string;
+  contact?: string;
+  csDtp?: string;
+};
+
+const STATE_CODES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO",
+  connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID",
+  illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA",
+  maine: "ME", maryland: "MD", massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS",
+  missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH",
+  oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC",
+  "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT", virginia: "VA",
+  washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY", "district of columbia": "DC",
+};
+
+const BLOCKED_KEYS = /password|passwd|token|authorization|cookie|secret|refresh/i;
+
+function text(value: unknown, max: number) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function stateCode(value: unknown) {
+  const raw = text(value, 40);
+  if (/^[A-Za-z]{2}$/.test(raw)) return raw.toUpperCase();
+  return STATE_CODES[raw.toLowerCase().replace(/[^a-z]+/g, " ").trim()] || "";
+}
+
+function num(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  if (typeof value === "string" && /call|tbd|n\/?a/i.test(value)) return null;
+  const n = Number(String(value).replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+function positive(value: unknown): number | null {
+  const n = num(value);
+  return n != null && n > 0 ? n : null;
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+function place(cityValue: unknown, stateValue: unknown) {
+  let city = text(cityValue, 60);
+  let state = stateCode(stateValue);
+  const combined = city.match(/^(.+?),\s*([A-Za-z][A-Za-z .]+)$/);
+  if (combined) {
+    city = text(combined[1], 60);
+    if (!state) state = stateCode(combined[2]);
+  }
+  return { city, state };
+}
+
+function sourceOf(value: unknown): "DAT One" | "Trucker Tools" | null {
+  const raw = text(value, 40).toLowerCase();
+  if (raw === "dat one" || raw === "dat" || raw.includes("dat one")) return "DAT One";
+  if (raw === "trucker tools" || raw === "truckertools" || raw.includes("trucker")) return "Trucker Tools";
+  return null;
+}
+
+function safeUrl(source: "DAT One" | "Trucker Tools", value: unknown) {
+  const fallback = source === "DAT One" ? "https://one.dat.com/search-loads" : "https://bookaload.truckertools.com/loads";
+  try {
+    const url = new URL(String(value || fallback));
+    if (url.protocol !== "https:") return fallback;
+    if (source === "DAT One" && /(^|\.)dat\.com$/i.test(url.hostname)) return url.toString();
+    if (source === "Trucker Tools" && /(^|\.)truckertools\.com$/i.test(url.hostname)) return url.toString();
+  } catch {
+    // use the board fallback
+  }
+  return fallback;
+}
+
+function normalizeTruckerToolsEquipment(value: string) {
+  const lower = value.toLowerCase();
+  if (!lower) return "Van";
+  if (/reefer|refrig/.test(lower)) return "Reefer";
+  if (/flat\s*bed|flatbed/.test(lower) && !/step/.test(lower)) return "Flatbed";
+  if (/box truck|straight truck|straight box/.test(lower)) return "Straight Box Truck";
+  if (/step\s*deck|stepdeck/.test(lower)) return "Step Deck";
+  if (/conestoga/.test(lower)) return "Conestoga";
+  if (/container/.test(lower)) return "Container";
+  if (/gooseneck|rgn/.test(lower)) return "Removable GooseNeck";
+  if (/hopper/.test(lower)) return "Hopper Bottom";
+  if (/hazmat/.test(lower)) return "Van Hazmat";
+  if (/power only/.test(lower)) return "Power Only";
+  if (/tanker/.test(lower)) return "Tanker Aluminum";
+  if (/van/.test(lower)) return "Van";
+  return value;
+}
+
+function normalizePickup(value: string) {
+  const iso = value.match(/(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  return value;
+}
+
+export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = { ...(raw as Record<string, unknown>) };
+  for (const key of Object.keys(row)) {
+    if (BLOCKED_KEYS.test(key)) delete row[key];
+  }
+  const source = sourceOf(row.source) || sourceOf(row.board);
+  if (!source) return null;
+  const originObj = record(row.origin || row.pickup);
+  const destObj = record(row.destination || row.dest || row.dropoff);
+  const origin = place(row.originCity || originObj.city || row.origin, row.originState || originObj.state);
+  const dest = place(row.destCity || row.destinationCity || destObj.city || row.destination, row.destState || row.destinationState || destObj.state);
+  if (!origin.city || !dest.city || !/^[A-Z]{2}$/.test(origin.state) || !/^[A-Z]{2}$/.test(dest.state)) return null;
+  const sourceId = text(row.sourceId || row.loadId || row.id, 80) || `${origin.city}-${dest.city}`;
+  const postedRate = positive(row.postedRate ?? row.rate ?? row.bookItNowRate);
+  const loadedMiles = positive(row.loadedMiles ?? row.miles);
+  const equipmentRaw = text(row.equipment || row.truckType || row.equipmentType, 80);
+  const datEquipment: Record<string, string> = {
+    V: "Van", F: "Flatbed", R: "Reefer", S: "Van Insulated", SB: "Straight Box Truck",
+    N: "Conestoga", C: "Container", D: "Step Deck", K: "Removable GooseNeck",
+    B: "Hopper Bottom", Z: "Van Hazmat", O: "Power Only", T: "Tanker",
+  };
+  const equipment = source === "DAT One" && datEquipment[equipmentRaw.toUpperCase()]
+    ? datEquipment[equipmentRaw.toUpperCase()]
+    : source === "Trucker Tools"
+      ? normalizeTruckerToolsEquipment(equipmentRaw)
+      : equipmentRaw || "Van";
+  return {
+    id: text(row.id, 120) || `${source === "DAT One" ? "dat" : "tt"}-${sourceId}`,
+    source,
+    sourceId,
+    sourceUrl: safeUrl(source, row.sourceUrl),
+    sourceKind: "live",
+    originCity: origin.city,
+    originState: origin.state,
+    destCity: dest.city,
+    destState: dest.state,
+    equipment,
+    loadSize: text(row.loadSize, 40),
+    weightLbs: positive(row.weightLbs ?? row.weight),
+    lengthFt: positive(row.lengthFt ?? row.length),
+    lengthLabel: text(row.lengthLabel, 40),
+    commodity: text(row.commodity, 240),
+    pickupDate: normalizePickup(text(row.pickupDate || row.pickupTimeUTC, 40)),
+    loadedMiles,
+    loadedMilesBasis: text(row.loadedMilesBasis, 80) || (loadedMiles ? `posted by ${source}` : ""),
+    postedRate,
+    rateNote: text(row.rateNote, 80) || (postedRate ? "Posted" : "No rate posted"),
+    broker: text(row.broker && typeof row.broker === "object" ? record(row.broker).name : row.broker, 120) || `${source} posting`,
+    brokerEmail: text(row.brokerEmail, 120) || undefined,
+    brokerPhone: text(row.brokerPhone, 40) || undefined,
+    brokerMc: text(row.brokerMc, 20) || undefined,
+    brokerDot: text(row.brokerDot, 20) || undefined,
+    destDeadheadMiles: num(row.destDeadheadMiles),
+    ageMinutes: num(row.ageMinutes),
+    ageLabel: text(row.ageLabel, 40) || undefined,
+    capacity: text(row.capacity, 40) || undefined,
+    contact: text(row.contact, 80) || undefined,
+    csDtp: text(row.csDtp, 40) || undefined,
+  };
+}
