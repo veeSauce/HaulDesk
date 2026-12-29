@@ -1,5 +1,5 @@
 import { requireIdentity } from "../../../../../cursor/identity";
-import { extensionLoadsPublic, replaceExtensionLoads, sanitizeExtensionLoad, setExtensionActive } from "@/lib/extension-loads";
+import { extensionLoadsPublic, replaceExtensionLoads, sanitizeExtensionLoad, setExtensionActive, type ExtensionSource } from "@/lib/extension-loads";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,10 +20,10 @@ export async function POST(request: Request) {
   const rawLoads = Array.isArray(body.loads) ? body.loads.slice(0, 200) : [];
   const loads = rawLoads.map(sanitizeExtensionLoad).filter((load): load is NonNullable<typeof load> => Boolean(load));
   const sources = Array.isArray(body.sources)
-    ? body.sources.filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools")
+    ? body.sources.filter((item): item is ExtensionSource => item === "DAT One" || item === "Trucker Tools" || item === "TruckSmarter")
     : undefined;
   const stored = await replaceExtensionLoads(identity.sub, loads, sources);
-  const merged = [...stored.dat.loads, ...stored.truckertools.loads];
+  const merged = [...stored.dat.loads, ...stored.truckertools.loads, ...stored.trucksmarter.loads];
   return Response.json(
     {
       ok: true,

@@ -17,6 +17,8 @@ export function LoadBoardsMenu({
   datNote,
   truckerToolsLive,
   truckerToolsNote,
+  truckSmarterLive,
+  truckSmarterNote,
   boardNotes,
   extensionConnected,
   browserAvailable,
@@ -33,6 +35,8 @@ export function LoadBoardsMenu({
   datNote: string;
   truckerToolsLive: boolean;
   truckerToolsNote: string;
+  truckSmarterLive: boolean;
+  truckSmarterNote: string;
   boardNotes: Record<string, string>;
   extensionConnected: boolean;
   browserAvailable: boolean;
@@ -55,6 +59,9 @@ export function LoadBoardsMenu({
     }
     if (board.id === "truckertools") {
       return { live: truckerToolsLive, label: truckerToolsLive ? "Live" : "Not Connected", note: truckerToolsNote };
+    }
+    if (board.id === "trucksmarter") {
+      return { live: truckSmarterLive, label: truckSmarterLive ? "Live" : "Not Connected", note: truckSmarterNote };
     }
     if (board.scoutId) {
       const source = sources.find((item) => item.id === board.scoutId);
@@ -141,10 +148,10 @@ export function LoadBoardsMenu({
                   <strong>{extensionConnected ? "Chrome Extension: Connected" : "Chrome Extension: Not Installed"}</strong>
                   <span className="small muted">
                     {extensionConnected
-                      ? "Trucker Tools and DAT One use the signed-in board tabs."
+                      ? "Trucker Tools, TruckSmarter, and DAT One use the signed-in board tabs."
                       : browserAvailable
                         ? "Server sign-in stays available. The extension can sync from your own Chrome tabs."
-                        : "This server has no browser. Download the extension to sync Trucker Tools and DAT One."}
+                        : "This server has no browser. Download the extension to sync Trucker Tools, TruckSmarter, and DAT One."}
                   </span>
                 </span>
                 <span className={`badge ${extensionConnected ? "live" : "not-connected"}`}>{extensionConnected ? "Connected" : "Not Installed"}</span>
@@ -186,7 +193,7 @@ export function LoadBoardsMenu({
                     {board.id === "truckertools" && truckerToolsLive && !extensionConnected ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectTruckerTools}>Disconnect</button>
                     ) : null}
-                    {board.access === "login" && board.id !== "truckertools" && boardNotes[board.id] ? (
+                    {board.access === "login" && board.id !== "truckertools" && board.id !== "trucksmarter" && boardNotes[board.id] ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={() => onDisconnectBoard(board.id)}>Disconnect</button>
                     ) : null}
                     {status.note ? <p className="small muted load-board-note">{status.note}</p> : null}

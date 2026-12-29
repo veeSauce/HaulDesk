@@ -13,6 +13,10 @@ function isTtUrl(url) {
   return /^https:\/\/bookaload\.truckertools\.com\//.test(url || "");
 }
 
+function isTsUrl(url) {
+  return /^https:\/\/app\.trucksmarter\.com\//.test(url || "");
+}
+
 function isDatUrl(url) {
   return /^https:\/\/(one|login)\.dat\.com\//.test(url || "");
 }
@@ -41,10 +45,13 @@ function sendTab(tabId, message) {
 async function boardSnapshot() {
   const hauldeskTabs = await queryTabs(isHauldeskUrl);
   const ttTabs = await queryTabs(isTtUrl);
+  const tsTabs = await queryTabs(isTsUrl);
   const datTabs = await queryTabs(isDatUrl);
   let truckerToolsLive = false;
+  let truckSmarterLive = false;
   let datLive = false;
   let truckerToolsNote = ttTabs.length ? "Trucker Tools tab is open." : "No Trucker Tools tab is open.";
+  let truckSmarterNote = tsTabs.length ? "TruckSmarter tab is open." : "No TruckSmarter tab is open.";
   let datNote = datTabs.length ? "DAT One is open, but this tab is not signed in on Search Loads." : "No DAT One tab is open.";
 
   for (const tab of ttTabs) {
@@ -55,6 +62,15 @@ async function boardSnapshot() {
       break;
     }
     if (status && status.note) truckerToolsNote = status.note;
+  }
+  for (const tab of tsTabs) {
+    const status = await sendTab(tab.id, { type: "GET_STATUS" });
+    if (status && status.live) {
+      truckSmarterLive = true;
+      truckSmarterNote = status.note || "TruckSmarter is signed in and standing by.";
+      break;
+    }
+    if (status && status.note) truckSmarterNote = status.note;
   }
   for (const tab of datTabs) {
     const status = await sendTab(tab.id, { type: "GET_STATUS" });
@@ -69,10 +85,13 @@ async function boardSnapshot() {
   return {
     hauldeskOpen: hauldeskTabs.length > 0,
     truckerToolsOpen: ttTabs.length > 0,
+    truckSmarterOpen: tsTabs.length > 0,
     datOpen: datTabs.length > 0,
     truckerToolsLive,
+    truckSmarterLive,
     datLive,
     truckerToolsNote,
+    truckSmarterNote,
     datNote,
   };
 }
@@ -103,6 +122,7 @@ async function collectFromBoards(type, payload) {
   const loads = [];
   const notes = [];
   const wantTt = !payload || !Array.isArray(payload.boards) || payload.boards.includes("truckertools");
+  const wantTs = !payload || !Array.isArray(payload.boards) || payload.boards.includes("trucksmarter");
   const wantDat = !payload || !Array.isArray(payload.boards) || payload.boards.includes("dat");
   const previousTab = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
 
@@ -132,6 +152,34 @@ async function collectFromBoards(type, payload) {
     if (!asked) notes.push("Trucker Tools is open, but the tab did not answer. Reload the Trucker Tools tab and try again.");
   } else if (wantTt) {
     notes.push(snapshot.truckerToolsNote);
+  }
+
+  if (wantTs && snapshot.truckSmarterLive) {
+    const tabs = await queryTabs(isTsUrl);
+    for (const tab of tabs) {
+      const status = await sendTab(tab.id, { type: "GET_STATUS" });
+      if (!status || !status.live) continue;
+      await focusTab(tab.id);
+      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      if (result && Array.isArray(result.loads)) loads.push(...result.loads);
+      if (result && result.note) notes.push(result.note);
+      break;
+    }
+  } else if (wantTs && snapshot.truckSmarterOpen) {
+    const tabs = await queryTabs(isTsUrl);
+    let asked = false;
+    for (const tab of tabs) {
+      await focusTab(tab.id);
+      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      if (!result) continue;
+      asked = true;
+      if (Array.isArray(result.loads)) loads.push(...result.loads);
+      if (result.note) notes.push(result.note);
+      break;
+    }
+    if (!asked) notes.push("TruckSmarter is open, but the tab did not answer. Reload the TruckSmarter tab and try again.");
+  } else if (wantTs) {
+    notes.push(snapshot.truckSmarterNote);
   }
 
   if (wantDat && snapshot.datLive) {
@@ -295,6 +343,6 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (!changeInfo.status && !changeInfo.url) return;
-  if (!isHauldeskUrl(tab.url) && !isTtUrl(tab.url) && !isDatUrl(tab.url)) return;
+  if (!isHauldeskUrl(tab.url) && !isTtUrl(tab.url) && !isTsUrl(tab.url) && !isDatUrl(tab.url)) return;
   chrome.storage.session.set({ lastTabChange: Date.now() }).catch(() => undefined);
 });

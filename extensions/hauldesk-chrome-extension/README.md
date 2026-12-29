@@ -1,6 +1,6 @@
 # HaulDesk Companion
 
-Manifest V3 Chrome extension that keeps Trucker Tools and DAT One on standby in the dispatcher’s own signed-in tabs.
+Manifest V3 Chrome extension that keeps Trucker Tools, TruckSmarter, and DAT One on standby in the dispatcher’s own signed-in tabs.
 
 1. Unzip `hauldesk-chrome-extension.zip`.
 2. Open `chrome://extensions`.

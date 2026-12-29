@@ -67,7 +67,7 @@ export function formatUsDate(iso: string): string {
 
 export function isBoardLoad(load: { source?: string; seenOn?: string[]; alsoOn?: string[] }): boolean {
   const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
-  return names.some((name) => name === "Trucker Tools" || name === "DAT One");
+  return names.some((name) => name === "Trucker Tools" || name === "DAT One" || name === "TruckSmarter");
 }
 
 export function applyScoutSearchFilters(loads: LoadRecord[], filters: ScoutSearchFilters): LoadRecord[] {

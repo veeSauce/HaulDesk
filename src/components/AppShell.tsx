@@ -112,6 +112,25 @@ type DatSyncStatus = {
   updatedAt: string;
 };
 
+function extensionSourcesToReplace(
+  loads: unknown[],
+  notes: string[],
+  boards: string[],
+  board = "",
+): Array<"DAT One" | "Trucker Tools" | "TruckSmarter"> {
+  const has = (source: string) => loads.some((load) => load && typeof load === "object" && (load as { source?: string }).source === source);
+  const noteFor = (pattern: RegExp) => notes.find((note) => pattern.test(String(note))) || "";
+  const blocked = (note: string) => /login wall|not signed in|did not answer|no .* tab/i.test(note);
+  const rows: Array<{ source: "DAT One" | "Trucker Tools" | "TruckSmarter"; asked: boolean; note: string }> = [
+    { source: "DAT One", asked: boards.includes("dat") || board === "dat" || has("DAT One") || Boolean(noteFor(/dat one/i)), note: noteFor(/dat one/i) },
+    { source: "Trucker Tools", asked: boards.includes("truckertools") || board === "truckertools" || has("Trucker Tools") || Boolean(noteFor(/trucker tools/i)), note: noteFor(/trucker tools/i) },
+    { source: "TruckSmarter", asked: boards.includes("trucksmarter") || board === "trucksmarter" || has("TruckSmarter") || Boolean(noteFor(/trucksmarter/i)), note: noteFor(/trucksmarter/i) },
+  ];
+  return rows
+    .filter((row) => has(row.source) || (row.asked && Boolean(row.note) && !blocked(row.note)))
+    .map((row) => row.source);
+}
+
 function datHeaderState(connector: DatConnector | null, scoutBadge: string | undefined, sync: DatSyncStatus | null) {
   if (sync && sync.phase !== "idle") {
     const tone = sync.phase === "live" ? "connected" : sync.phase === "failed" || sync.phase === "blocked" ? "auth-failed" : sync.busy || sync.phase === "needs_2fa" ? "busy" : "not-connected";
@@ -231,6 +250,11 @@ export function AppShell() {
   const [datToast, setDatToast] = useState("");
   const [extensionSyncNote, setExtensionSyncNote] = useState("");
   const [ttOpen, setTtOpen] = useState(false);
+  const [tsOpen, setTsOpen] = useState(false);
+  const [tsTab, setTsTab] = useState<"signin" | "register">("signin");
+  const [tsEmail, setTsEmail] = useState("");
+  const [tsPassword, setTsPassword] = useState("");
+  const [tsBusy, setTsBusy] = useState(false);
   const [ttSync, setTtSync] = useState<DatSyncStatus | null>(null);
   const [ttEmail, setTtEmail] = useState("");
   const [ttPassword, setTtPassword] = useState("");
@@ -524,6 +548,29 @@ export function AppShell() {
     }
   }, [ttEmail, ttPassword]);
 
+  const submitTsLogin = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const username = tsEmail.trim();
+    const password = tsPassword;
+    setTsPassword("");
+    setTsBusy(true);
+    try {
+      const res = await fetch("/api/boards/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: "trucksmarter", username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start the TruckSmarter sign-in.");
+      const next = data.status?.note || "TruckSmarter stayed Not Connected.";
+      setBoardNotes((current) => ({ ...current, trucksmarter: next }));
+    } catch (err) {
+      setBoardNotes((current) => ({ ...current, trucksmarter: err instanceof Error ? err.message : "Could not start the TruckSmarter sign-in." }));
+    } finally {
+      setTsBusy(false);
+    }
+  }, [tsEmail, tsPassword]);
+
   const submitTtCode = useCallback(async (event: FormEvent) => {
     event.preventDefault();
     const code = ttCode.trim();
@@ -577,6 +624,7 @@ export function AppShell() {
       const live = extensionStatusRef.current;
       const boards = [
         live?.truckerToolsOpen || live?.truckerToolsLive ? "truckertools" : "",
+        live?.truckSmarterOpen || live?.truckSmarterLive ? "trucksmarter" : "",
         live?.datOpen || live?.datLive ? "dat" : "",
       ].filter(Boolean);
       const labels = equipmentLabelsForBoards(equipmentCodes);
@@ -589,19 +637,17 @@ export function AppShell() {
             requestId,
             ...labels,
           });
-          const sources = [
-            boards.includes("dat") ? "DAT One" : "",
-            boards.includes("truckertools") ? "Trucker Tools" : "",
-          ].filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools");
           const synced = Array.isArray(result.loads) ? result.loads : [];
           const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
+          const sources = extensionSourcesToReplace(synced, notes, boards);
           const ttCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
+          const tsCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "TruckSmarter").length;
           const blocked = notes.some((note) => /login wall|not signed in|did not answer|no trucker tools tab/i.test(note));
           const preview = previewExtensionLoads(synced);
           if (preview.length) showExtensionLoads(preview);
           if (result.error && synced.length === 0) {
             setExtensionSyncNote(result.error);
-          } else if (!(blocked && synced.length === 0)) {
+          } else if (!(blocked && synced.length === 0) && sources.length) {
             try {
               const saved = await syncExtensionLoads(synced, sources);
               if (saved.rejected) setError(`HaulDesk kept ${saved.accepted ?? preview.length} extension loads and could not read ${saved.rejected}.`);
@@ -610,18 +656,24 @@ export function AppShell() {
               setExtensionSyncNote(err instanceof Error ? err.message : "Could not save synced loads.");
             }
           }
-          const ttNote = preview.filter((load) => load.source === "Trucker Tools").length
-            ? `Trucker Tools: ${preview.filter((load) => load.source === "Trucker Tools").length} live load${preview.filter((load) => load.source === "Trucker Tools").length === 1 ? "" : "s"} synced and showing in table.`
+          const ttShown = preview.filter((load) => load.source === "Trucker Tools").length;
+          const tsShown = preview.filter((load) => load.source === "TruckSmarter").length;
+          const ttNote = ttShown
+            ? `Trucker Tools: ${ttShown} live load${ttShown === 1 ? "" : "s"} synced and showing in table.`
             : notes.find((note) => /trucker tools/i.test(note))
-              || result.meta?.note
               || (boards.includes("truckertools") ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
-          if (!(result.error && synced.length === 0)) setExtensionSyncNote(ttNote || notes.join(" "));
+          const tsNote = tsShown
+            ? `TruckSmarter: ${tsShown} live load${tsShown === 1 ? "" : "s"} synced and showing in table.`
+            : notes.find((note) => /trucksmarter/i.test(note))
+              || (boards.includes("trucksmarter") ? `TruckSmarter: ${tsCount} live load${tsCount === 1 ? "" : "s"} synced` : "");
+          const boardNote = [ttNote, tsNote].filter(Boolean).join(" ") || result.meta?.note || "";
+          if (!(result.error && synced.length === 0)) setExtensionSyncNote(boardNote || notes.join(" "));
           if (result.error) setDatToast(result.error);
-          else if (ttNote) setDatToast(ttNote);
+          else if (boardNote) setDatToast(boardNote);
           else if (notes.length) setDatToast(notes.join(" "));
         } else {
-          await syncExtensionLoads([], ["DAT One", "Trucker Tools"]);
-          setDatToast("No Trucker Tools or DAT One tab is open in this Chrome profile.");
+          await syncExtensionLoads([], ["DAT One", "Trucker Tools", "TruckSmarter"]);
+          setDatToast("No Trucker Tools, TruckSmarter, or DAT One tab is open in this Chrome profile.");
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : "The HaulDesk extension could not scout the open board tabs.");
@@ -818,14 +870,14 @@ export function AppShell() {
         if (payload.error && !(Array.isArray(payload.loads) && payload.loads.length) && !(Array.isArray(payload.notes) && payload.notes.length)) return;
         const loads = Array.isArray(payload.loads) ? payload.loads : [];
         const ttCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
+        const tsCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "TruckSmarter").length;
         const syncNotes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean) : [];
-        const sources = [
-          loads.some((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "DAT One") || syncNotes.some((note: string) => String(note).startsWith("DAT One")) || payload.board === "dat" ? "DAT One" : "",
-          loads.some((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools") || syncNotes.some((note: string) => /trucker tools/i.test(String(note))) || payload.board === "truckertools" ? "Trucker Tools" : "",
-        ].filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools");
-        const note = syncNotes.find((note: string) => /trucker tools/i.test(String(note)))
-          || payload.meta?.note
+        const sources = extensionSourcesToReplace(loads, syncNotes.map(String), [], payload.board || "");
+        const ttNote = syncNotes.find((note: string) => /trucker tools/i.test(String(note)))
           || (payload.board === "truckertools" || ttCount ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
+        const tsNote = syncNotes.find((note: string) => /trucksmarter/i.test(String(note)))
+          || (payload.board === "trucksmarter" || tsCount ? `TruckSmarter: ${tsCount} live load${tsCount === 1 ? "" : "s"} synced` : "");
+        const note = [ttNote, tsNote].filter(Boolean).join(" ") || payload.meta?.note || "";
         if (note) setExtensionSyncNote(note);
         const blocked = syncNotes.some((note: string) => /login wall|not signed in|did not answer/i.test(String(note)));
         if ((blocked && loads.length === 0) || (payload.error && loads.length === 0)) return;
@@ -836,9 +888,14 @@ export function AppShell() {
         if (preview.length) {
           showExtensionLoads(preview);
           const ttShown = preview.filter((load) => load.source === "Trucker Tools").length;
-          if (ttShown) setExtensionSyncNote(`Trucker Tools: ${ttShown} live load${ttShown === 1 ? "" : "s"} synced and showing in table.`);
+          const tsShown = preview.filter((load) => load.source === "TruckSmarter").length;
+          const shown = [
+            ttShown ? `Trucker Tools: ${ttShown} live load${ttShown === 1 ? "" : "s"} synced and showing in table.` : "",
+            tsShown ? `TruckSmarter: ${tsShown} live load${tsShown === 1 ? "" : "s"} synced and showing in table.` : "",
+          ].filter(Boolean).join(" ");
+          if (shown) setExtensionSyncNote(shown);
         }
-        syncExtensionLoads(loads, sources.length ? sources : undefined)
+        (sources.length ? syncExtensionLoads(loads, sources) : Promise.resolve({ loads, accepted: loads.length, rejected: 0 }))
           .then((saved) => {
             const savedPreview = previewExtensionLoads(Array.isArray(saved.loads) ? saved.loads : loads);
             if (savedPreview.length) showExtensionLoads(savedPreview);
@@ -942,7 +999,7 @@ export function AppShell() {
   }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, equipmentCodes, equipmentMode, weightCap]);
 
   const topPicks = ((preferredDest.trim() && !destinationView.error) || dateStart || dateEnd
-    ? [...loads.filter((l) => l.postedRate), ...loads.filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.seenOn?.includes("Trucker Tools") || l.alsoOn?.includes("Trucker Tools")))]
+    ? [...loads.filter((l) => l.postedRate), ...loads.filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.source === "TruckSmarter" || l.seenOn?.includes("Trucker Tools") || l.alsoOn?.includes("Trucker Tools") || l.seenOn?.includes("TruckSmarter") || l.alsoOn?.includes("TruckSmarter")))]
     : scout?.topPicks?.length
       ? applyScoutSearchFilters(scout.topPicks, {
           dateStart,
@@ -953,7 +1010,7 @@ export function AppShell() {
           searchBackHours: Number(searchBackHours) || 24,
           reference: scout.fetchedAt,
         })
-      : [...(scout?.loads ?? []).filter((l) => l.postedRate), ...(scout?.loads ?? []).filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One"))]
+      : [...(scout?.loads ?? []).filter((l) => l.postedRate), ...(scout?.loads ?? []).filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.source === "TruckSmarter"))]
   ).filter((load) => isBoardLoad(load) || loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap));
   const boardTopPicks = topPicks.filter((load) => isBoardLoad(load));
   const otherTopPicks = topPicks.filter((load) => !boardTopPicks.includes(load));
@@ -1185,6 +1242,8 @@ export function AppShell() {
             datNote={extensionConnected ? (extensionStatus?.datNote || "Open a signed-in DAT One tab to stand by.") : (datSync?.note || datConnector?.note || "DAT One is not connected.")}
             truckerToolsLive={extensionConnected ? Boolean(extensionStatus?.truckerToolsLive) : Boolean(ttSync?.connected)}
             truckerToolsNote={extensionConnected ? (extensionStatus?.truckerToolsNote || "Open a signed-in Trucker Tools tab to stand by.") : (ttSync?.note || "Trucker Tools is not connected.")}
+            truckSmarterLive={extensionConnected ? Boolean(extensionStatus?.truckSmarterLive) : false}
+            truckSmarterNote={extensionConnected ? (extensionStatus?.truckSmarterNote || "Open a signed-in TruckSmarter tab to stand by.") : (boardNotes.trucksmarter || "TruckSmarter is not connected.")}
             boardNotes={boardNotes}
             extensionConnected={extensionConnected}
             browserAvailable={datSync?.browserAvailable !== false && ttSync?.browserAvailable !== false}
@@ -1195,6 +1254,9 @@ export function AppShell() {
               if (board.id === "truckertools") {
                 setTtTab("signin");
                 setTtOpen(true);
+              } else if (board.id === "trucksmarter") {
+                setTsTab("signin");
+                setTsOpen(true);
               } else setConnectBoard(board);
             }}
             onDisconnectDat={() => disconnectDat().catch(() => undefined)}
@@ -1258,7 +1320,7 @@ export function AppShell() {
                   <div className="grow">
                     <h2 style={{ margin: 0 }}>Live load scouting</h2>
                     <p className="muted small" style={{ margin: "4px 0 0" }}>
-                      Public boards plus DAT One and Trucker Tools when connected. Cached results stay labeled.
+                      Public boards plus DAT One, Trucker Tools, and TruckSmarter when connected. Cached results stay labeled.
                     </p>
                   </div>
                   <button className="primary" onClick={() => refreshLoads().catch(() => undefined)} disabled={scouting || datSync?.busy || ttSync?.busy}>
@@ -1387,6 +1449,7 @@ export function AppShell() {
                       <option>123Loadboard</option>
                       <option>DAT One</option>
                       <option>Trucker Tools</option>
+                      <option>TruckSmarter</option>
                     </select>
                   </label>
                 </div>
@@ -2011,6 +2074,72 @@ export function AppShell() {
               </div>
             ) : null}
             {ttSync?.note && !extensionConnected ? <p className="small">{ttSync.note}</p> : null}
+          </div>
+        </div>
+      ) : null}
+
+      {tsOpen ? (
+        <div className="modal-backdrop" onClick={() => setTsOpen(false)}>
+          <div className="modal dat-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row">
+              <h2 style={{ margin: 0 }}>Connect TruckSmarter</h2>
+              <button className="ghost" onClick={() => setTsOpen(false)}>Close</button>
+            </div>
+            <div className="row board-tabs">
+              <button type="button" className={tsTab === "signin" ? "primary" : "ghost"} onClick={() => setTsTab("signin")}>Sign In</button>
+              <button type="button" className={tsTab === "register" ? "primary" : "ghost"} onClick={() => setTsTab("register")}>Register</button>
+            </div>
+            {tsTab === "register" ? (
+              <div className="stack">
+                <p className="small">Don&apos;t have an account yet? Sign up as a carrier on TruckSmarter&apos;s official page, then come back and sign in.</p>
+                <a className="primary button-link" href="https://app.trucksmarter.com/signup" target="_blank" rel="noreferrer">Register</a>
+                <a className="ghost button-link" href="https://app.trucksmarter.com/signup" target="_blank" rel="noreferrer">Open TruckSmarter registration</a>
+              </div>
+            ) : extensionConnected ? (
+              <div className="stack">
+                <p className="small muted">HaulDesk Companion is connected. Open TruckSmarter in this Chrome profile and sign in. The tab stays on standby until you click Scout Live Loads.</p>
+                <a className="primary button-link" href="https://app.trucksmarter.com/" target="_blank" rel="noreferrer">Open TruckSmarter</a>
+                <p className="small">Don&apos;t have an account yet?</p>
+                <a className="ghost button-link" href="https://app.trucksmarter.com/signup" target="_blank" rel="noreferrer">Register</a>
+              </div>
+            ) : (
+              <form className="dat-login" onSubmit={submitTsLogin}>
+                <p className="small muted">
+                  Sign in with the TruckSmarter account. The password is used only for this server login and is not saved in the browser.
+                </p>
+                <label className="field">
+                  <span>Email / Username</span>
+                  <input value={tsEmail} onChange={(e) => setTsEmail(e.target.value)} autoComplete="username" autoFocus required />
+                </label>
+                <label className="field">
+                  <span>Password</span>
+                  <input type="password" value={tsPassword} onChange={(e) => setTsPassword(e.target.value)} autoComplete="current-password" required />
+                </label>
+                <div className="row">
+                  <button className="primary" type="submit" disabled={tsBusy}>{tsBusy ? "Checking…" : "Connect"}</button>
+                  <button className="ghost" type="button" onClick={() => setTsOpen(false)}>Cancel</button>
+                </div>
+              </form>
+            )}
+            {!extensionConnected ? (
+              <div className="dat-api-note">
+                <p className="small muted">
+                  {datSync?.browserAvailable === false && ttSync?.browserAvailable === false
+                    ? "This server has no browser, so the server sign-in cannot open TruckSmarter. Download the Chrome extension and sign in on your own TruckSmarter tab."
+                    : "You can also sync from a signed-in TruckSmarter tab with the HaulDesk Companion Chrome extension."}
+                </p>
+                <ol className="extension-guide">
+                  <li>Download and unzip <strong>hauldesk-chrome-extension.zip</strong>.</li>
+                  <li>Open <code>chrome://extensions</code>.</li>
+                  <li>Turn on Developer Mode, then choose Load unpacked and select the unzipped folder.</li>
+                </ol>
+                <div className="row">
+                  <a className="primary button-link" href="/api/extension/download">Download Chrome Extension (.zip)</a>
+                  <button className="ghost" type="button" onClick={() => setInstallGuideOpen(true)}>Install guide</button>
+                </div>
+              </div>
+            ) : null}
+            {boardNotes.trucksmarter && !extensionConnected ? <p className="small">{boardNotes.trucksmarter}</p> : null}
           </div>
         </div>
       ) : null}

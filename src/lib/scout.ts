@@ -4,7 +4,7 @@ import { cleanCargoNote, parseLength, parsePostedLoadSize, trulosCargoNote } fro
 import { datConnectorStatus, fetchDatLoads, type DatApiSearch } from "@/lib/dat";
 import { applyDestinationPreference, parseDestination } from "@/lib/destination";
 import { datSessionLoads, datSessionPublic } from "@/lib/dat-session";
-import { extensionDatLoads, extensionStoreStamp, extensionTruckerToolsLoads } from "@/lib/extension-loads";
+import { extensionDatLoads, extensionStoreStamp, extensionTruckerToolsLoads, extensionTruckSmarterLoads } from "@/lib/extension-loads";
 import { truckerToolsSessionLoads, truckerToolsSessionPublic } from "@/lib/trucker-tools-session";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
@@ -482,7 +482,7 @@ function applyFallback(
   const loads = [...liveLoads];
   for (const status of nextStatuses) {
     if (status.ok) continue;
-    if ((status.id === "dat" || status.id === "truckertools") && status.badge === "NOT CONNECTED") continue;
+    if ((status.id === "dat" || status.id === "truckertools" || status.id === "trucksmarter") && status.badge === "NOT CONNECTED") continue;
     const cachedLoads = (cached?.loads ?? []).filter(
       (load) => load.source.startsWith(status.board.split(" ")[0]) || load.source === status.board || sourceMatch(load.source, status.id),
     );
@@ -493,7 +493,7 @@ function applyFallback(
       status.withRate = cachedLoads.filter((l) => l.postedRate).length;
       status.fetchedAt = cached?.fetchedAt ?? status.fetchedAt;
       status.note = `${status.note} Showing last cached live snapshot from ${cached?.fetchedAt ?? "earlier run"}.`;
-    } else if (status.id === "dat" || status.id === "truckertools") {
+    } else if (status.id === "dat" || status.id === "truckertools" || status.id === "trucksmarter") {
       status.loads = 0;
       status.note = `${status.note} No sample ${status.board} loads are substituted.`;
     } else {
@@ -514,6 +514,7 @@ function sourceMatch(source: string, id: string): boolean {
   if (id === "l123") return source === "123Loadboard";
   if (id === "dat") return source === "DAT One";
   if (id === "truckertools") return source === "Trucker Tools";
+  if (id === "trucksmarter") return source === "TruckSmarter";
   return false;
 }
 
@@ -556,6 +557,27 @@ async function fetchTruckerTools(preferExtension = false, owner = ""): Promise<{
     status.kind = "sample";
     status.note = "Trucker Tools is not connected. Sign in from Load Boards.";
   }
+  return { loads, status };
+}
+
+async function fetchTruckSmarter(preferExtension = false, owner = ""): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
+  const loads = preferExtension && owner ? await extensionTruckSmarterLoads(owner) : [];
+  const status: SourceStatus = {
+    id: "trucksmarter",
+    board: "TruckSmarter",
+    url: "https://app.trucksmarter.com/loadboard",
+    kind: preferExtension ? "live" : "sample",
+    ok: preferExtension,
+    loads: loads.length,
+    withRate: loads.filter((load) => load.postedRate).length,
+    fetchedAt: new Date().toISOString(),
+    note: preferExtension
+      ? loads.length
+        ? "Live TruckSmarter loads from the HaulDesk Companion Chrome extension."
+        : "HaulDesk Companion is connected. TruckSmarter is queried from the signed-in board tab when you click Scout Live Loads."
+      : "TruckSmarter is not connected. Sign in from Load Boards.",
+    badge: preferExtension ? "LIVE" : "NOT CONNECTED",
+  };
   return { loads, status };
 }
 
@@ -694,7 +716,7 @@ export async function scoutLoads(options: {
   const preferExtension = Boolean(options.preferExtension);
   const owner = String(options.owner || "");
   const extensionStamp = preferExtension && owner ? await extensionStoreStamp(owner) : "";
-  const key = `v11|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
+  const key = `v12|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
   const now = Date.now();
   memory.scoutMemos ??= new Map();
   memory.scoutInflights ??= new Map();
@@ -729,6 +751,7 @@ export async function scoutLoads(options: {
       Array.isArray(cached.topPicks) &&
       cached.sources.some((source) => source.id === "dat") &&
       cached.sources.some((source) => source.id === "truckertools") &&
+      cached.sources.some((source) => source.id === "trucksmarter") &&
       cached.cargoSchema === 1 &&
       cached.pickupSchema === 2 &&
       Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
@@ -768,8 +791,9 @@ export async function scoutLoads(options: {
       ),
     ]);
     const truckerToolsResult = await fetchTruckerTools(preferExtension, owner);
-    const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads, ...truckerToolsResult.loads];
-    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status], cached);
+    const truckSmarterResult = await fetchTruckSmarter(preferExtension, owner);
+    const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads, ...truckerToolsResult.loads, ...truckSmarterResult.loads];
+    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status, truckSmarterResult.status], cached);
     const coverageStatus: SourceStatus = {
       id: "equip-sample",
       board: "Sample equipment coverage",
@@ -808,7 +832,7 @@ export async function scoutLoads(options: {
       .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
     const boardLoad = (load: { source?: string; seenOn?: string[]; alsoOn?: string[] }) => {
       const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
-      return names.some((name) => name === "Trucker Tools" || name === "DAT One");
+      return names.some((name) => name === "Trucker Tools" || name === "DAT One" || name === "TruckSmarter");
     };
     const filtered = applyScoutSearchFilters(loads, {
       dateStart,
@@ -850,7 +874,7 @@ export async function scoutLoads(options: {
         }))
       : sources;
     const rated = dated.filter((l) => l.postedRate);
-    const boardUnrated = dated.filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.seenOn?.includes("Trucker Tools") || l.alsoOn?.includes("Trucker Tools")));
+    const boardUnrated = dated.filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.source === "TruckSmarter" || l.seenOn?.includes("Trucker Tools") || l.alsoOn?.includes("Trucker Tools") || l.seenOn?.includes("TruckSmarter") || l.alsoOn?.includes("TruckSmarter")));
     const ranked = [...rated, ...boardUnrated];
     const boardPicks = ranked.filter((load) => boardLoad(load));
     const otherPicks = ranked.filter((load) => !boardLoad(load));

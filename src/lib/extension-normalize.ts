@@ -1,6 +1,8 @@
+export type ExtensionSource = "DAT One" | "Trucker Tools" | "TruckSmarter";
+
 export type ExtensionLoad = {
   id: string;
-  source: "DAT One" | "Trucker Tools";
+  source: ExtensionSource;
   sourceId: string;
   sourceUrl: string;
   sourceKind: "live";
@@ -83,20 +85,26 @@ function place(cityValue: unknown, stateValue: unknown) {
   return { city, state };
 }
 
-function sourceOf(value: unknown): "DAT One" | "Trucker Tools" | null {
+function sourceOf(value: unknown): ExtensionSource | null {
   const raw = text(value, 40).toLowerCase();
   if (raw === "dat one" || raw === "dat" || raw.includes("dat one")) return "DAT One";
-  if (raw === "trucker tools" || raw === "truckertools" || raw.includes("trucker")) return "Trucker Tools";
+  if (raw === "trucksmarter" || raw === "truck smarter" || raw.includes("trucksmarter") || raw.includes("truck smarter")) return "TruckSmarter";
+  if (raw === "trucker tools" || raw === "truckertools" || raw.includes("trucker tools") || raw === "trucker") return "Trucker Tools";
   return null;
 }
 
-function safeUrl(source: "DAT One" | "Trucker Tools", value: unknown) {
-  const fallback = source === "DAT One" ? "https://one.dat.com/search-loads" : "https://bookaload.truckertools.com/loads";
+function safeUrl(source: ExtensionSource, value: unknown) {
+  const fallback = source === "DAT One"
+    ? "https://one.dat.com/search-loads"
+    : source === "TruckSmarter"
+      ? "https://app.trucksmarter.com/loadboard"
+      : "https://bookaload.truckertools.com/loads";
   try {
     const url = new URL(String(value || fallback));
     if (url.protocol !== "https:") return fallback;
     if (source === "DAT One" && /(^|\.)dat\.com$/i.test(url.hostname)) return url.toString();
     if (source === "Trucker Tools" && /(^|\.)truckertools\.com$/i.test(url.hostname)) return url.toString();
+    if (source === "TruckSmarter" && /(^|\.)trucksmarter\.com$/i.test(url.hostname)) return url.toString();
   } catch {
     // use the board fallback
   }
@@ -151,11 +159,12 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
   };
   const equipment = source === "DAT One" && datEquipment[equipmentRaw.toUpperCase()]
     ? datEquipment[equipmentRaw.toUpperCase()]
-    : source === "Trucker Tools"
+    : source === "Trucker Tools" || source === "TruckSmarter"
       ? normalizeTruckerToolsEquipment(equipmentRaw)
       : equipmentRaw || "Van";
+  const prefix = source === "DAT One" ? "dat" : source === "TruckSmarter" ? "ts" : "tt";
   return {
-    id: text(row.id, 120) || `${source === "DAT One" ? "dat" : "tt"}-${sourceId}`,
+    id: text(row.id, 120) || `${prefix}-${sourceId}`,
     source,
     sourceId,
     sourceUrl: safeUrl(source, row.sourceUrl),

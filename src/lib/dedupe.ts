@@ -1,7 +1,7 @@
 import { equipGroup } from "@/lib/score";
 import type { LoadRecord } from "@/lib/types";
 
-const SOURCE_ORDER = ["Trulos", "TQL Carrier Dashboard", "123Loadboard", "DAT One", "Trucker Tools"];
+const SOURCE_ORDER = ["Trulos", "TQL Carrier Dashboard", "123Loadboard", "DAT One", "Trucker Tools", "TruckSmarter"];
 
 const CITY_ALIASES: Record<string, string> = {
   "st louis": "saint louis",
@@ -238,7 +238,7 @@ export function mergeCrossPlatformLoads(loads: LoadRecord[]): { loads: LoadRecor
   for (const indexes of groups.values()) {
     const members = indexes.map((index) => loads[index]);
     const sources = members.flatMap((load) => load.seenOn?.length ? load.seenOn : [load.source]);
-    const boardLive = (load: LoadRecord) => (load.source === "Trucker Tools" || load.source === "DAT One") && load.sourceKind === "live";
+    const boardLive = (load: LoadRecord) => (load.source === "Trucker Tools" || load.source === "DAT One" || load.source === "TruckSmarter") && load.sourceKind === "live";
     let keep = members.reduce((best, load) => {
       if (boardLive(load) && !boardLive(best)) return load;
       if (!boardLive(load) && boardLive(best)) return best;

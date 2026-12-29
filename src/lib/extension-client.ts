@@ -1,10 +1,13 @@
 export type ExtensionBoardStatus = {
   hauldeskOpen?: boolean;
   truckerToolsOpen?: boolean;
+  truckSmarterOpen?: boolean;
   datOpen?: boolean;
   truckerToolsLive?: boolean;
+  truckSmarterLive?: boolean;
   datLive?: boolean;
   truckerToolsNote?: string;
+  truckSmarterNote?: string;
   datNote?: string;
   error?: string;
 };
@@ -108,7 +111,7 @@ export function requestExtensionScout(payload: Record<string, unknown>) {
   });
 }
 
-export async function syncExtensionLoads(loads: unknown[], sources?: Array<"DAT One" | "Trucker Tools">) {
+export async function syncExtensionLoads(loads: unknown[], sources?: Array<"DAT One" | "Trucker Tools" | "TruckSmarter">) {
   const res = await fetch("/api/loads/extension-sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

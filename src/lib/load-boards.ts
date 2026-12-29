@@ -65,7 +65,7 @@ export const LOAD_BOARDS: LoadBoard[] = [
     group: "free",
     tier: "Free",
     access: "login",
-    registerNote: "TruckSmarter is free. Create an account on the official site, then come back to sign in.",
+    registerNote: "TruckSmarter is free. Don't have an account yet? Sign up as a carrier on the official site, then come back to sign in.",
   },
   {
     id: "truckerpath",
