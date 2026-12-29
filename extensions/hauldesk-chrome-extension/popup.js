@@ -32,7 +32,8 @@ syncBtn.addEventListener("click", () => {
     syncBtn.disabled = false;
     const payload = response && response.payload ? response.payload : {};
     const notes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean) : [];
-    const ttNote = notes.find((note) => String(note).startsWith("Trucker Tools:"));
-    noteEl.textContent = payload.error || ttNote || notes.join(" ") || "No visible loads were found on an open board tab.";
+    const ttNote = notes.find((note) => /trucker tools/i.test(String(note)));
+    const metaNote = payload.meta && payload.meta.note ? payload.meta.note : "";
+    noteEl.textContent = payload.error || ttNote || metaNote || notes.join(" ") || "No visible loads were found on an open board tab.";
   });
 });

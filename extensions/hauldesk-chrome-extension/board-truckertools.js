@@ -9,6 +9,9 @@
   let lastStatusKey = "";
 
   let lastSearchRequest = null;
+  let lastCapture = { capturedVia: "none", rawCount: 0, urls: [], rowCount: 0, note: "" };
+  let activeRequestId = "";
+  let scoutArmed = false;
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-page") return;
@@ -16,11 +19,14 @@
       try { lastSearchRequest = JSON.parse(event.data.body); } catch { lastSearchRequest = null; }
       return;
     }
-    if (event.data.type !== "TT_SEARCH_BODY" || typeof event.data.body !== "string") return;
-    lastBodies.push(event.data.body);
-    if (lastBodies.length > 8) lastBodies.shift();
+    if ((event.data.type !== "TT_SEARCH_BODY" && event.data.type !== "TT_API_BODY") || typeof event.data.body !== "string") return;
+    lastBodies.push({ url: String(event.data.url || ""), body: event.data.body });
+    if (lastBodies.length > 12) lastBodies.shift();
     const parsed = loadsFromBodies([event.data.body]);
-    if (parsed.length) cachedLoads = parsed;
+    if (parsed.length) {
+      cachedLoads = parsed;
+      if (scoutArmed) pushLoads(parsed, activeRequestId, "network");
+    }
   });
 
   function sleep(ms) {
@@ -195,20 +201,81 @@
     return "";
   }
 
+  const STATE_CODES = {
+    alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO",
+    connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID",
+    illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA",
+    maine: "ME", maryland: "MD", massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS",
+    missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+    "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH",
+    oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC",
+    "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT", virginia: "VA",
+    washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY", "district of columbia": "DC",
+  };
+
+  function stateCode(value) {
+    const raw = String(value || "").trim();
+    if (/^[A-Za-z]{2}$/.test(raw)) return raw.toUpperCase();
+    return STATE_CODES[raw.toLowerCase().replace(/[^a-z]+/g, " ").trim()] || "";
+  }
+
+  function placeFrom(value) {
+    const row = asRecord(value);
+    const city = titleCase(textField(row, ["city", "originCity", "destinationCity", "destCity", "name"]));
+    const state = stateCode(textField(row, ["state", "stateCode", "originState", "destinationState", "destState", "province"]));
+    return { city, state, when: textField(row, ["scheduledAt", "scheduledAtLatest", "pickupDate", "date", "when"]) };
+  }
+
   function stopPlace(stop) {
-    const row = asRecord(stop);
-    return {
-      city: titleCase(textField(row, ["city"])),
-      state: textField(row, ["state"]).toUpperCase().slice(0, 2),
-      when: textField(row, ["scheduledAt", "scheduledAtLatest"]),
-    };
+    return placeFrom(stop);
+  }
+
+  function looksLikeLoad(raw) {
+    const row = asRecord(raw);
+    if (!row || Array.isArray(raw)) return false;
+    const stops = Array.isArray(row.stops) ? row.stops : [];
+    const origin = placeFrom(row.origin || row.pickup || row.originLocation || stops[0] || row);
+    const dest = placeFrom(row.destination || row.dropoff || row.dest || row.delivery || stops[stops.length - 1] || {});
+    const flatOrigin = titleCase(textField(row, ["originCity", "pickupCity", "origCity"]));
+    const flatDest = titleCase(textField(row, ["destinationCity", "destCity", "dropCity"]));
+    return Boolean((origin.city || flatOrigin) && (dest.city || flatDest));
+  }
+
+  function collectLoadRows(value, out, depth) {
+    if (depth > 6 || value == null) return;
+    if (Array.isArray(value)) {
+      const loadLike = value.filter(looksLikeLoad);
+      if (loadLike.length) {
+        for (const row of loadLike) out.push(row);
+        return;
+      }
+      for (const item of value.slice(0, 40)) collectLoadRows(item, out, depth + 1);
+      return;
+    }
+    if (typeof value !== "object") return;
+    const row = value;
+    for (const key of ["data", "loads", "results", "items", "content", "records", "rows", "payload", "body"]) {
+      if (key in row) collectLoadRows(row[key], out, depth + 1);
+    }
   }
 
   function normalizeSearchLoad(raw) {
     const row = asRecord(raw);
     const stops = Array.isArray(row.stops) ? row.stops : [];
-    const origin = stopPlace(stops[0]);
-    const dest = stopPlace(stops[stops.length - 1]);
+    const originStop = stopPlace(stops[0]);
+    const destStop = stopPlace(stops[stops.length - 1]);
+    const originNested = placeFrom(row.origin || row.pickup || row.originLocation);
+    const destNested = placeFrom(row.destination || row.dropoff || row.dest || row.delivery);
+    const origin = {
+      city: originStop.city || originNested.city || titleCase(textField(row, ["originCity", "pickupCity", "origCity"])),
+      state: originStop.state || originNested.state || stateCode(textField(row, ["originState", "pickupState", "origState"])),
+      when: originStop.when || originNested.when,
+    };
+    const dest = {
+      city: destStop.city || destNested.city || titleCase(textField(row, ["destinationCity", "destCity", "dropCity"])),
+      state: destStop.state || destNested.state || stateCode(textField(row, ["destinationState", "destState", "dropState"])),
+      when: destStop.when || destNested.when,
+    };
     if (!origin.city || !dest.city || !origin.state || !dest.state) return null;
     const broker = asRecord(row.broker);
     const id = textField(row, ["loadId", "id", "loadNumber"]) || `${origin.city}-${dest.city}`;
@@ -252,14 +319,13 @@
   function loadsFromBodies(bodies) {
     const loads = [];
     const seen = new Set();
-    for (const body of bodies) {
+    for (const entry of bodies) {
+      const body = typeof entry === "string" ? entry : entry && entry.body;
       let payload = null;
       try { payload = JSON.parse(body); } catch { continue; }
-      const root = asRecord(payload);
-      const rows = Array.isArray(root.data) ? root.data : Array.isArray(payload) ? payload : [];
+      const rows = [];
+      collectLoadRows(payload, rows, 0);
       for (const row of rows) {
-        const record = asRecord(row);
-        if (!record.loadId && !record.loadNumber && !record.stops) continue;
         const load = normalizeSearchLoad(row);
         if (!load || seen.has(load.id)) continue;
         seen.add(load.id);
@@ -270,19 +336,27 @@
   }
 
   function placeParts(value) {
-    const match = String(value || "").replace(/\s+/g, " ").trim().match(/^(.+?),\s*([A-Za-z]{2})\b/);
-    if (!match) return { city: "", state: "" };
-    return { city: titleCase(match[1]), state: match[2].toUpperCase() };
+    const text = String(value || "").replace(/\s+/g, " ").trim();
+    const code = text.match(/^(.+?),\s*([A-Za-z]{2})\b/);
+    if (code) return { city: titleCase(code[1]), state: code[2].toUpperCase() };
+    const named = text.match(/^(.+?),\s*([A-Za-z][A-Za-z ]+)$/);
+    if (!named) return { city: "", state: "" };
+    return { city: titleCase(named[1]), state: stateCode(named[2]) };
+  }
+
+  function spinnerVisible() {
+    return [...document.querySelectorAll("[role=progressbar], .MuiCircularProgress-root, .MuiSkeleton-root")].some(visible)
+      || /\bloading loads\b|\bsearching loads\b/i.test((document.body && document.body.innerText) || "");
   }
 
   function loadsFromDom() {
     const loads = [];
     const seen = new Set();
-    const pattern = /([A-Za-z .'-]+),\s*([A-Z]{2})[\s\S]{0,180}?([A-Za-z .'-]+),\s*([A-Z]{2})/;
-    const cards = [...document.querySelectorAll("div, article, li, tr")]
+    const pattern = /([A-Za-z .'-]+),\s*([A-Za-z]{2}|[A-Za-z][A-Za-z ]{2,20})[\s\S]{0,420}?([A-Za-z .'-]+),\s*([A-Za-z]{2}|[A-Za-z][A-Za-z ]{2,20})/;
+    const cards = [...document.querySelectorAll("tr, article, li, div")]
       .filter(visible)
       .map((card) => ({ card, text: (card.innerText || "").replace(/\s+/g, " ").trim() }))
-      .filter((item) => item.text.length >= 40 && item.text.length <= 520 && pattern.test(item.text) && /book it now|make offer|reloads|\bstops?\b/i.test(item.text))
+      .filter((item) => item.text.length >= 24 && item.text.length <= 1800 && !/enter address|show advanced search|equipment type/i.test(item.text) && pattern.test(item.text) && /book it now|book now|make offer|quote|reloads|\bstops?\b|broker|@|\(\d{3}\)|\d{3}[-.\s]\d{3}[-.\s]\d{4}/i.test(item.text))
       .sort((a, b) => a.text.length - b.text.length);
     for (const { card, text } of cards) {
       const match = text.match(pattern);
@@ -290,7 +364,7 @@
       if (!/,\s*[A-Z]{2}\b/.test(text)) continue;
       const origin = placeParts(`${match[1]}, ${match[2]}`);
       const dest = placeParts(`${match[3]}, ${match[4]}`);
-      if (!origin.city || !dest.city) continue;
+      if (!origin.city || !dest.city || !origin.state || !dest.state) continue;
       const rateMatch = text.match(/\$\s*([\d,]+(?:\.\d+)?)/);
       const milesMatch = text.match(/([\d,]+)\s*(?:mi|miles)\b/i);
       const weightMatch = text.match(/([\d,]+)\s*lbs/i);
@@ -599,9 +673,54 @@
   }
 
   function capturedLoads() {
-    if (lastBodies.length) return loadsFromBodies([lastBodies[lastBodies.length - 1]]);
-    if (cachedLoads.length) return cachedLoads;
-    return loadsFromDom();
+    const network = loadsFromBodies(lastBodies);
+    const dom = loadsFromDom();
+    const loads = network.length ? network : (cachedLoads.length ? cachedLoads : dom);
+    const urls = [...new Set(lastBodies.map((entry) => entry && entry.url).filter(Boolean))].slice(0, 6);
+    lastCapture = {
+      capturedVia: network.length ? "network" : loads.length ? "dom" : "none",
+      rawCount: loads.length,
+      urls,
+      rowCount: dom.length,
+      note: loads.length
+        ? ""
+        : `No loads parsed. API responses: ${urls.join(", ") || "none"}. Visible rows: ${dom.length}.`,
+    };
+    return loads;
+  }
+
+  function captureNote(loads, extra) {
+    const via = lastCapture.capturedVia || "none";
+    const base = loads.length
+      ? `Trucker Tools: ${loads.length} live load${loads.length === 1 ? "" : "s"} synced via ${via}.`
+      : `Trucker Tools: 0 live loads synced. ${lastCapture.note || "The search response and the visible load list were both empty."}`;
+    return extra ? `${base} ${extra}` : base;
+  }
+
+  function pushLoads(loads, requestId, via, reason, note) {
+    const meta = {
+      capturedVia: via || lastCapture.capturedVia || "none",
+      rawCount: loads.length,
+      urls: lastCapture.urls || [],
+      rowCount: lastCapture.rowCount || 0,
+      note: note || captureNote(loads, ""),
+    };
+    try {
+      chrome.runtime.sendMessage({
+        type: "HAULDESK_PUSH_LOADS",
+        board: "truckertools",
+        requestId: requestId || activeRequestId || "",
+        loads,
+        meta,
+        note: meta.note,
+        reason: reason || "scout",
+        focus: false,
+      }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // background may be restarting; the scout response still carries the loads
+    }
   }
 
   function filterMismatch(filters, check) {
@@ -622,23 +741,30 @@
   }
 
   async function waitForLoads(previousCount) {
-    const started = Date.now();
-    const deadline = started + 15000;
+    const deadline = Date.now() + 15000;
+    let sawSpinner = false;
     while (Date.now() < deadline) {
-      if (lastBodies.length > previousCount) return;
+      if (spinnerVisible()) sawSpinner = true;
+      const network = loadsFromBodies(lastBodies.slice(previousCount));
+      const dom = spinnerVisible() ? [] : loadsFromDom();
+      if ((network.length || dom.length) && (!spinnerVisible() || network.length)) return;
+      if (sawSpinner && !spinnerVisible() && lastBodies.length > previousCount && Date.now() > deadline - 12000) {
+        await sleep(500);
+        if (!spinnerVisible()) return;
+      }
       await sleep(400);
     }
-    await sleep(600);
+    const settle = Date.now() + 1500;
+    while (Date.now() < settle && spinnerVisible()) await sleep(250);
   }
 
   async function scout(filters) {
     if (loginBlocked() || !signedIn()) {
-      return {
-        loads: [],
-        note: loginBlocked()
-          ? "Trucker Tools is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again."
-          : "Trucker Tools is open, but this tab is not signed in, so no loads were pulled.",
-      };
+      const note = loginBlocked()
+        ? "Trucker Tools is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again."
+        : "Trucker Tools is open, but this tab is not signed in, so no loads were pulled.";
+      pushLoads([], String(filters.requestId || ""), "none", "scout", note);
+      return { loads: [], note };
     }
     window.focus();
     if (!/\/loads/i.test(location.pathname)) {
@@ -683,6 +809,8 @@
     lastSearchRequest = null;
     lastBodies = [];
     cachedLoads = [];
+    activeRequestId = String(filters.requestId || "");
+    scoutArmed = true;
     const previousCount = 0;
     const searched = clickNamed("^\\s*search\\s*$");
     if (!searched) notes.push("Trucker Tools Search was not found.");
@@ -691,12 +819,14 @@
     const check = searchCheck();
     const mismatch = filterMismatch(filters, check);
     if (mismatch) notes.push(mismatch);
+    const note = captureNote(loads, notes.join(" "));
+    pushLoads(loads, activeRequestId, lastCapture.capturedVia);
+    scoutArmed = false;
     return {
       loads,
       searchCheck: check,
-      note: loads.length
-        ? `Trucker Tools: ${loads.length} live load${loads.length === 1 ? "" : "s"} synced.${notes.length ? ` ${notes.join(" ")}` : ""}`
-        : `Trucker Tools: 0 live loads synced.${notes.length ? ` ${notes.join(" ")}` : " The search response and the visible load list were both empty."}`,
+      meta: lastCapture,
+      note,
     };
   }
 
@@ -710,9 +840,12 @@
       };
     }
     const loads = capturedLoads();
+    const note = loads.length ? captureNote(loads, "") : "Trucker Tools: 0 live loads synced. No visible loads were found.";
+    pushLoads(loads, "", lastCapture.capturedVia, "sync", note);
     return {
       loads,
-      note: loads.length ? `Trucker Tools: ${loads.length} live load${loads.length === 1 ? "" : "s"} synced.` : "Trucker Tools: 0 live loads synced. No visible loads were found.",
+      meta: lastCapture,
+      note,
     };
   }
 

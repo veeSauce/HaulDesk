@@ -808,9 +808,7 @@ export async function scoutLoads(options: {
       searchBackHours,
       reference: new Date(),
     }).filter((load) => {
-      if (boardLoad(load) && (load.weightLbs == null || load.weightLbs <= 0)) {
-        return loadPassesEquipmentFilter({ ...load, weightLbs: null }, selectedEquipment, equipmentMode, { overallLbs: null, byClass: {} });
-      }
+      if (boardLoad(load)) return true;
       return loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap);
     });
     const dated = destination

@@ -14,6 +14,10 @@ export type ExtensionLoadPayload = {
   notes?: string[];
   reason?: string;
   error?: string;
+  requestId?: string;
+  pushedAt?: number;
+  board?: string;
+  meta?: { note?: string; capturedVia?: string; rawCount?: number };
   status?: ExtensionBoardStatus;
 };
 
@@ -80,7 +84,28 @@ export function requestExtensionStatus() {
 }
 
 export function requestExtensionScout(payload: Record<string, unknown>) {
-  return requestBridge<ExtensionLoadPayload>("HAULDESK_SCOUT_REQUEST", payload, "HAULDESK_EXTENSION_LOADS", 120000);
+  const requestId = String(payload.requestId || `scout-${Date.now()}`);
+  return new Promise<ExtensionLoadPayload>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      window.removeEventListener("message", onMessage);
+      reject(new Error("The HaulDesk extension did not answer."));
+    }, 120000);
+    function onMessage(event: MessageEvent) {
+      if (event.source !== window || !event.data || event.data.source !== "hauldesk-bridge") return;
+      if (event.data.type !== "HAULDESK_EXTENSION_LOADS") return;
+      const body = (event.data.payload || {}) as ExtensionLoadPayload;
+      if (body.requestId && body.requestId !== requestId) return;
+      if (body.reason === "sync") return;
+      const hasLoads = Array.isArray(body.loads) && body.loads.length > 0;
+      const hasNote = Array.isArray(body.notes) && body.notes.length > 0;
+      if (body.error && !hasLoads && !hasNote && !body.meta) return;
+      window.clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(body);
+    }
+    window.addEventListener("message", onMessage);
+    window.postMessage({ source: "hauldesk-page", type: "HAULDESK_SCOUT_REQUEST", payload: { ...payload, requestId } }, window.location.origin);
+  });
 }
 
 export async function syncExtensionLoads(loads: unknown[], sources?: Array<"DAT One" | "Trucker Tools">) {

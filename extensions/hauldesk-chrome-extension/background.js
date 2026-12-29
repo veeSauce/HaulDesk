@@ -172,12 +172,46 @@ async function collectFromBoards(type, payload) {
   return { loads, notes, status: snapshot };
 }
 
-async function deliverToHauldesk(payload) {
+const STORE_KEY = "hauldeskLatestLoads";
+
+async function focusHauldesk() {
+  const tabs = await queryTabs(isHauldeskUrl);
+  const tab = tabs.find((item) => item.active) || tabs[0];
+  if (!tab || !tab.id) return null;
+  try {
+    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+    await chrome.tabs.update(tab.id, { active: true });
+  } catch {
+    // the HaulDesk tab may have closed while the board search ran
+  }
+  return tab;
+}
+
+async function deliverToHauldesk(payload, focus) {
+  const stamped = { ...(payload || {}), pushedAt: Date.now() };
+  await chrome.storage.local.set({ [STORE_KEY]: stamped }).catch(() => undefined);
   const tabs = await queryTabs(isHauldeskUrl);
   for (const tab of tabs) {
-    await sendTab(tab.id, { type: "HAULDESK_EXTENSION_LOADS", payload });
+    await sendTab(tab.id, { type: "HAULDESK_EXTENSION_LOADS", payload: stamped });
   }
-  return tabs.length;
+  if (focus) await focusHauldesk();
+  return { tabs: tabs.length, payload: stamped };
+}
+
+async function pushBoardLoads(message) {
+  const loads = Array.isArray(message.loads) ? message.loads : [];
+  const note = message.meta && message.meta.note
+    ? message.meta.note
+    : message.note || "";
+  const payload = {
+    loads,
+    notes: note ? [note] : [],
+    reason: message.reason || "scout",
+    requestId: message.requestId || "",
+    board: message.board || "truckertools",
+    meta: message.meta || {},
+  };
+  return deliverToHauldesk(payload, message.focus !== false);
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -203,16 +237,38 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "HAULDESK_PUSH_LOADS") {
+    pushBoardLoads(message).then((result) => {
+      sendResponse({ ok: true, payload: result.payload });
+    }).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (message.type === "HAULDESK_SCOUT_REQUEST") {
-    collectFromBoards("HAULDESK_SCOUT_REQUEST", message.payload || {}).then((result) => {
+    const requestId = message.payload && message.payload.requestId ? String(message.payload.requestId) : "";
+    collectFromBoards("HAULDESK_SCOUT_REQUEST", message.payload || {}).then(async (result) => {
+      const delivered = await deliverToHauldesk({
+        loads: result.loads,
+        notes: result.notes,
+        reason: "scout",
+        requestId,
+        status: result.status,
+      }, true);
       sendResponse({
         type: "HAULDESK_EXTENSION_LOADS",
-        payload: { loads: result.loads, notes: result.notes, reason: "scout", status: result.status },
+        payload: delivered.payload,
       });
-    }).catch((error) => {
+    }).catch(async (error) => {
+      const delivered = await deliverToHauldesk({
+        loads: [],
+        notes: [],
+        reason: "scout",
+        requestId,
+        error: error instanceof Error ? error.message : "Scout failed",
+      }, true);
       sendResponse({
         type: "HAULDESK_EXTENSION_LOADS",
-        payload: { loads: [], error: error instanceof Error ? error.message : "Scout failed" },
+        payload: delivered.payload,
       });
     });
     return true;
@@ -220,9 +276,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "SYNC_VISIBLE_LOADS") {
     collectFromBoards("SYNC_VISIBLE_LOADS", {}).then(async (result) => {
-      const payload = { loads: result.loads, notes: result.notes, reason: "sync", status: result.status };
-      await deliverToHauldesk(payload);
-      sendResponse({ type: "HAULDESK_EXTENSION_LOADS", payload });
+      const delivered = await deliverToHauldesk({
+        loads: result.loads,
+        notes: result.notes,
+        reason: "sync",
+        status: result.status,
+      }, true);
+      sendResponse({ type: "HAULDESK_EXTENSION_LOADS", payload: delivered.payload });
     }).catch((error) => {
       sendResponse({
         type: "HAULDESK_EXTENSION_LOADS",

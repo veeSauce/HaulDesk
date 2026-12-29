@@ -58,6 +58,24 @@ function store(): ExtensionStore {
   return memory.hauldeskExtensionLoads;
 }
 
+const STATE_CODES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO",
+  connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID",
+  illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA",
+  maine: "ME", maryland: "MD", massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS",
+  missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ",
+  "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH",
+  oklahoma: "OK", oregon: "OR", pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC",
+  "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT", virginia: "VA",
+  washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY", "district of columbia": "DC",
+};
+
+function stateCode(value: unknown) {
+  const raw = text(value, 40);
+  if (/^[A-Za-z]{2}$/.test(raw)) return raw.toUpperCase();
+  return STATE_CODES[raw.toLowerCase().replace(/[^a-z]+/g, " ").trim()] || "";
+}
+
 function text(value: unknown, max: number) {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 }
@@ -117,8 +135,8 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
   if (!source) return null;
   const originCity = text(row.originCity, 60);
   const destCity = text(row.destCity, 60);
-  const originState = text(row.originState, 2).toUpperCase();
-  const destState = text(row.destState, 2).toUpperCase();
+  const originState = stateCode(row.originState);
+  const destState = stateCode(row.destState);
   if (!originCity || !destCity || !/^[A-Z]{2}$/.test(originState) || !/^[A-Z]{2}$/.test(destState)) return null;
   const sourceId = text(row.sourceId, 80) || `${originCity}-${destCity}`;
   const postedRate = num(row.postedRate);

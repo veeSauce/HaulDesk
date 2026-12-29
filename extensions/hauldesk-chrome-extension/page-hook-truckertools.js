@@ -2,10 +2,31 @@
   if (window.__hauldeskTtHook) return;
   window.__hauldeskTtHook = true;
 
+  function hostAllowed(url) {
+    try {
+      const host = new URL(String(url || ""), location.href).hostname;
+      return /(^|\.)truckertools\.com$/i.test(host) || /(^|\.)amazonaws\.com$/i.test(host);
+    } catch {
+      return false;
+    }
+  }
+
+  function authUrl(url) {
+    return /\/(login|logout|oauth|token|refresh|password|signin|signup)\b/i.test(String(url || ""));
+  }
+
   function publish(type, url, body) {
-    if (!/\/loads\/search/i.test(String(url || ""))) return;
-    if (typeof body !== "string" || !body || body.length > 2000000) return;
-    window.postMessage({ source: "hauldesk-tt-page", type, body }, window.location.origin);
+    if (!hostAllowed(url) || authUrl(url)) return;
+    if (typeof body !== "string" || !body || body.length > 4000000) return;
+    const search = /\/loads\/search/i.test(String(url || ""));
+    if (type === "TT_SEARCH_REQUEST" && !search) return;
+    if (type === "TT_SEARCH_BODY" && !search && body[0] !== "{" && body[0] !== "[") return;
+    window.postMessage({
+      source: "hauldesk-tt-page",
+      type: search || type === "TT_SEARCH_REQUEST" ? type : "TT_API_BODY",
+      url: String(url || "").split("?")[0],
+      body,
+    }, window.location.origin);
   }
 
   function requestBody(input, init) {
@@ -19,12 +40,12 @@
   const originalFetch = window.fetch;
   window.fetch = async function (...args) {
     const url = typeof args[0] === "string" ? args[0] : args[0] && args[0].url;
-    if (/\/loads\/search/i.test(String(url || ""))) {
+    if (hostAllowed(url) && /\/loads\/search/i.test(String(url || ""))) {
       requestBody(args[0], args[1]).then((body) => publish("TT_SEARCH_REQUEST", url, body)).catch(() => undefined);
     }
     const response = await originalFetch.apply(this, args);
     try {
-      if (/\/loads\/search/i.test(String(url || ""))) {
+      if (hostAllowed(url)) {
         response.clone().text().then((body) => publish("TT_SEARCH_BODY", url, body)).catch(() => undefined);
       }
     } catch {
@@ -47,7 +68,8 @@
     }
     this.addEventListener("load", () => {
       try {
-        publish("TT_SEARCH_BODY", this.__hauldeskUrl, String(this.responseText || ""));
+        const body = typeof this.responseText === "string" ? this.responseText : "";
+        publish("TT_SEARCH_BODY", this.__hauldeskUrl, body);
       } catch {
         // ignore unreadable responses
       }

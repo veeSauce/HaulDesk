@@ -65,15 +65,21 @@ export function formatUsDate(iso: string): string {
   return `${match[2]}/${match[3]}/${match[1]}`;
 }
 
+export function isBoardLoad(load: { source?: string; seenOn?: string[]; alsoOn?: string[] }): boolean {
+  const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
+  return names.some((name) => name === "Trucker Tools" || name === "DAT One");
+}
+
 export function applyScoutSearchFilters(loads: LoadRecord[], filters: ScoutSearchFilters): LoadRecord[] {
   return loads.filter((load) => {
-    const boardLoad = load.source === "Trucker Tools" || load.source === "DAT One" || load.seenOn?.includes("Trucker Tools") || load.alsoOn?.includes("Trucker Tools") || load.seenOn?.includes("DAT One") || load.alsoOn?.includes("DAT One");
+    const boardLoad = isBoardLoad(load);
+    if (boardLoad) return true;
     if (filters.dateStart || filters.dateEnd) {
       const parsed = normalizePickupDate(load.pickupDate, filters.reference ?? new Date());
-      if (!parsed) return boardLoad;
+      if (!parsed) return false;
       if (!pickupInRange(load.pickupDate, filters.dateStart, filters.dateEnd, filters.reference)) return false;
     }
-    if (!boardLoad && filters.maxDeadhead && load.deadheadMiles != null && load.deadheadMiles > filters.maxDeadhead) return false;
+    if (filters.maxDeadhead && load.deadheadMiles != null && load.deadheadMiles > filters.maxDeadhead) return false;
     const kind = loadSizeKind(load.loadSize);
     if (filters.loadType === "full" && kind === "partial") return false;
     if (filters.loadType === "partial" && kind === "full") return false;

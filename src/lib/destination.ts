@@ -1,4 +1,5 @@
 import { geocode, isStateCode, parseOrigin, roadMi, stateCentroid, STATE_NAMES } from "@/lib/geo";
+import { isBoardLoad } from "@/lib/search-filters";
 import type { LoadRecord } from "@/lib/types";
 
 export type DestinationTarget = {
@@ -167,14 +168,17 @@ export function applyDestinationPreference(
   const ranked = loads
     .flatMap((load) => {
       const destMatch = matchDestination(load, originPoint, target, radius);
-      if (!destMatch) return [];
-      if (radius != null && destMatch.milesFromTarget != null && destMatch.milesFromTarget > radius) return [];
+      if (!destMatch) {
+        if (!isBoardLoad(load)) return [];
+        return [{ ...load, destDeadheadMiles: load.destDeadheadMiles ?? null }];
+      }
+      if (radius != null && destMatch.milesFromTarget != null && destMatch.milesFromTarget > radius && !isBoardLoad(load)) return [];
       return [{ ...load, destMatch, destDeadheadMiles: load.destDeadheadMiles ?? destMatch.milesFromTarget ?? null }];
     })
     .sort((a, b) => {
-      const kind = KIND_RANK[a.destMatch.kind] - KIND_RANK[b.destMatch.kind];
+      const kind = KIND_RANK[a.destMatch?.kind ?? "corridor"] - KIND_RANK[b.destMatch?.kind ?? "corridor"];
       if (kind) return kind;
-      const miles = (a.destMatch.milesFromTarget ?? 9999) - (b.destMatch.milesFromTarget ?? 9999);
+      const miles = (a.destMatch?.milesFromTarget ?? 9999) - (b.destMatch?.milesFromTarget ?? 9999);
       if (miles) return miles;
       return b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0);
     });
