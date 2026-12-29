@@ -1,5 +1,5 @@
 import { requireIdentity } from "../../../../../cursor/identity";
-import { extensionLoadsPublic, replaceExtensionLoads, sanitizeExtensionLoad, setExtensionActive, type ExtensionSource } from "@/lib/extension-loads";
+import { clearExtensionLoadBuckets, extensionLoadsPublic, replaceExtensionLoads, sanitizeExtensionLoad, setExtensionActive, type ExtensionSource } from "@/lib/extension-loads";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -12,9 +12,14 @@ export async function POST(request: Request) {
     sources?: unknown;
     extensionActive?: unknown;
     clear?: unknown;
+    clearLoads?: unknown;
   };
   if (body.extensionActive === false || body.clear === true) {
     await setExtensionActive(identity.sub, false);
+    return Response.json({ ok: true, accepted: 0, rejected: 0, loads: [], status: await extensionLoadsPublic(identity.sub) }, { headers: { "cache-control": "private, no-store" } });
+  }
+  if (body.clearLoads === true) {
+    await clearExtensionLoadBuckets(identity.sub);
     return Response.json({ ok: true, accepted: 0, rejected: 0, loads: [], status: await extensionLoadsPublic(identity.sub) }, { headers: { "cache-control": "private, no-store" } });
   }
   const rawLoads = Array.isArray(body.loads) ? body.loads.slice(0, 200) : [];

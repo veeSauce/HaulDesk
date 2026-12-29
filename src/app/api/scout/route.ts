@@ -1,9 +1,11 @@
 import { requireIdentity } from "../../../../cursor/identity";
 import { refreshAgentWatch } from "@/lib/agent";
 import { logEvent } from "@/lib/ops";
-import { latestScout, scoutLoads } from "@/lib/scout";
+import { sameDayScoutQuery, scoutLoads } from "@/lib/scout";
+import { parseCacheDate, scoutQueryKey } from "@/lib/scout-query";
 import { runAsViewer } from "@/lib/viewer";
 import { parseIsoDate, parseLoadType, parsePositiveNumber, parseSearchBackHours } from "@/lib/search-filters";
+import { parseEquipmentMode, parseEquipmentSelection, serializeEquipmentSelection } from "@/lib/equipment";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -16,7 +18,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const refresh = url.searchParams.get("refresh") === "1";
   const origin = (url.searchParams.get("origin") ?? "Chicago, IL").slice(0, 60);
-  const destination = (url.searchParams.get("destination") ?? "").slice(0, 60);
+  const destination = (url.searchParams.get("destination") ?? "").trim().slice(0, 60);
   const equipment = (url.searchParams.get("equipment") ?? "V").slice(0, 60);
   const equipmentMode = (url.searchParams.get("equipmentMode") ?? "all").slice(0, 8);
   const maxWeightLbs = url.searchParams.get("maxWeightLbs");
@@ -32,30 +34,30 @@ export async function GET(request: Request) {
   const searchBackHours = parseSearchBackHours(url.searchParams.get("searchBackHours"));
   const queryDat = url.searchParams.get("queryDat") === "1";
   const preferExtension = url.searchParams.get("extension") === "1";
+  const cacheOnly = url.searchParams.get("cacheOnly") === "1";
+  const cacheDate = parseCacheDate(url.searchParams.get("cacheDate"));
+  const equipmentKey = serializeEquipmentSelection(parseEquipmentSelection(equipment));
+  const queryKey = scoutQueryKey({
+    origin,
+    maxDeadhead,
+    destination,
+    destDeadhead,
+    equipment: equipmentKey,
+    equipmentMode: parseEquipmentMode(equipmentMode),
+    loadType,
+    lengthFt,
+    weightLbs: maxWeightLbs,
+    dateStart,
+    dateEnd,
+  }, cacheDate);
   const identity = await requireIdentity(request);
   if (identity instanceof Response) return identity;
   try {
     return await runAsViewer(identity.sub, async () => {
-    if (!refresh && !preferExtension) {
-      const cached = await latestScout(identity.sub);
-      if (
-        cached &&
-        cached.origin.toLowerCase() === origin.toLowerCase() &&
-        (cached.destination || "") === destination &&
-        (cached.dateStart || cached.pickupDate || "") === dateStart &&
-        (cached.dateEnd || cached.pickupDate || "") === dateEnd &&
-        cached.equipment === equipment &&
-        (cached.equipmentMode || "all") === equipmentMode &&
-        (cached.maxWeightLbs ?? null) === (maxWeightLbs ? Number(maxWeightLbs) : null) &&
-        (cached.classCaps || "") === classCaps &&
-        (cached.loadType || "both") === loadType &&
-        (cached.includeDeadhead !== false) === includeDeadhead &&
-        cached.cargoSchema === 1 &&
-        cached.pickupSchema === 2 &&
-        cached.equipmentSchema === 4
-      ) {
-        return Response.json(cached, { headers: { "cache-control": "no-store" } });
-      }
+    if (cacheOnly || (!refresh && !preferExtension)) {
+      const cached = await sameDayScoutQuery(identity.sub, queryKey, cacheDate);
+      if (cached) return Response.json(cached, { headers: { "cache-control": "no-store" } });
+      if (cacheOnly) return Response.json({ miss: true }, { headers: { "cache-control": "no-store" } });
     }
     const result = await scoutLoads({
       origin,
@@ -78,6 +80,7 @@ export async function GET(request: Request) {
       queryDat,
       preferExtension,
       owner: identity.sub,
+      cacheDate,
     });
     const live = result.sources.filter((s) => s.kind === "live" && s.ok).map((s) => s.board);
     await logEvent(

@@ -15,6 +15,7 @@ import { DateRangePicker } from "@/components/DateRangePicker";
 import { EquipmentPicker } from "@/components/EquipmentPicker";
 import { LoadBoardsMenu } from "@/components/LoadBoardsMenu";
 import {
+  clearDisplayedExtensionLoads,
   clearExtensionLoads,
   equipmentLabelsForBoards,
   requestExtensionScout,
@@ -48,12 +49,14 @@ import type { LoadBoard } from "@/lib/load-boards";
 import { formatPickupDate, formatUsDate, todayIsoDate } from "@/lib/pickup";
 import { applyScoutSearchFilters, isBoardLoad, parseLoadType } from "@/lib/search-filters";
 import { mergeExtensionLoads, previewExtensionLoads } from "@/lib/extension-preview";
+import { localCacheDate, readClientScoutCache, scoutQueryKey, writeClientScoutCache } from "@/lib/scout-query";
 import type {
   CarrierRecord,
   DriverMilestone,
   LiveDriver,
   LoadRecord,
   ScoutResult,
+  SourceStatus,
 } from "@/lib/types";
 
 type PlanId = "base" | "base_voice";
@@ -216,6 +219,7 @@ export function AppShell() {
   const [includeDeadhead, setIncludeDeadhead] = useState(true);
   const [searchBackHours, setSearchBackHours] = useState("24");
   const [scout, setScout] = useState<ScoutResult | null>(null);
+  const [boardSources, setBoardSources] = useState<SourceStatus[]>([]);
   const [scouting, setScouting] = useState(false);
   const [error, setError] = useState("");
   const [filterOrigin, setFilterOrigin] = useState("");
@@ -317,11 +321,32 @@ export function AppShell() {
   const extensionPushRef = useRef("");
   const scoutStatusLockRef = useRef(false);
   const extensionHeldRef = useRef<LoadRecord[]>([]);
+  const displayedQueryKeyRef = useRef("");
+  const scoutHoldEmptyRef = useRef(false);
+  const activeExtensionRequestRef = useRef("");
   const scoutSeedRef = useRef({ origin, equipment, targetRpm, maxDeadhead });
   scoutSeedRef.current = { origin, equipment, targetRpm, maxDeadhead };
 
+  const currentScoutQuery = useCallback(() => {
+    const cacheDate = localCacheDate();
+    const key = scoutQueryKey({
+      origin,
+      maxDeadhead,
+      destination: preferredDest.trim(),
+      destDeadhead,
+      equipment,
+      equipmentMode,
+      loadType,
+      lengthFt,
+      weightLbs: weightCap.overallLbs,
+      dateStart,
+      dateEnd,
+    }, cacheDate);
+    return { cacheDate, key };
+  }, [origin, maxDeadhead, preferredDest, destDeadhead, equipment, equipmentMode, loadType, lengthFt, weightCap.overallLbs, dateStart, dateEnd]);
+
   const showExtensionLoads = useCallback((preview: LoadRecord[]) => {
-    if (!preview.length) return;
+    if (!preview.length || scoutHoldEmptyRef.current || !displayedQueryKeyRef.current) return;
     extensionHeldRef.current = preview;
     setFilterSource("all");
     setScout((current) => {
@@ -349,38 +374,83 @@ export function AppShell() {
       };
     });
   }, []);
+  const scoutParams = useCallback((refresh: boolean, queryDat: boolean, cacheOnly = false) => {
+    const { cacheDate } = currentScoutQuery();
+    const params = new URLSearchParams({
+      origin,
+      destination: preferredDest,
+      equipment,
+      equipmentMode,
+      targetRpm,
+      maxDeadhead,
+      destDeadhead,
+      pickupDate: dateStart,
+      dateStart,
+      dateEnd,
+      loadType,
+      includeDeadhead: includeDeadhead ? "1" : "0",
+      searchBackHours,
+      refresh: refresh ? "1" : "0",
+      queryDat: queryDat ? "1" : "0",
+      extension: extensionConnectedRef.current ? "1" : "0",
+      cacheDate,
+    });
+    if (cacheOnly) params.set("cacheOnly", "1");
+    if (lengthFt) params.set("lengthFt", lengthFt);
+    if (weightCap.overallLbs != null) params.set("maxWeightLbs", String(weightCap.overallLbs));
+    const classCaps = serializeClassCaps(weightCap.byClass);
+    if (classCaps) params.set("classCaps", classCaps);
+    return params;
+  }, [currentScoutQuery, origin, preferredDest, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, destDeadhead, dateStart, dateEnd, loadType, lengthFt, includeDeadhead, searchBackHours]);
+
+  const prepareScoutQuery = useCallback(async (replaceExtensionStore: boolean) => {
+    const { cacheDate, key } = currentScoutQuery();
+    const changed = displayedQueryKeyRef.current !== "" && displayedQueryKeyRef.current !== key;
+    if (changed || scoutHoldEmptyRef.current) {
+      extensionHeldRef.current = [];
+      setScout(null);
+    }
+    if ((changed || scoutHoldEmptyRef.current) && replaceExtensionStore) {
+      await clearDisplayedExtensionLoads();
+    }
+    displayedQueryKeyRef.current = key;
+    scoutHoldEmptyRef.current = false;
+    const cached = readClientScoutCache(key, cacheDate);
+    if (cached) {
+      setScout(cached);
+      if (cached.sources?.length) setBoardSources(cached.sources);
+      return key;
+    }
+    try {
+      const res = await fetch(`/api/scout?${scoutParams(false, false, true)}`);
+      const data = await res.json();
+      if (res.ok && data && !data.miss && Array.isArray(data.loads) && displayedQueryKeyRef.current === key) {
+        setScout(data);
+        if (Array.isArray(data.sources) && data.sources.length) setBoardSources(data.sources);
+        writeClientScoutCache(key, cacheDate, data);
+      }
+    } catch {
+      // A cache miss still continues into the live scout.
+    }
+    return key;
+  }, [currentScoutQuery, scoutParams]);
+
   const loadScout = useCallback(async (refresh: boolean, queryDat = false, holdScouting = false) => {
+    if (scoutHoldEmptyRef.current) return;
     const requestId = ++scoutRequestRef.current;
     setScouting(true);
     setError("");
     try {
-      const params = new URLSearchParams({
-        origin,
-        destination: preferredDest,
-        equipment,
-        equipmentMode,
-        targetRpm,
-        maxDeadhead,
-        destDeadhead,
-        pickupDate: dateStart,
-        dateStart,
-        dateEnd,
-        loadType,
-        includeDeadhead: includeDeadhead ? "1" : "0",
-        searchBackHours,
-        refresh: refresh ? "1" : "0",
-        queryDat: queryDat ? "1" : "0",
-        extension: extensionConnectedRef.current ? "1" : "0",
-      });
-      if (lengthFt) params.set("lengthFt", lengthFt);
-      if (weightCap.overallLbs != null) params.set("maxWeightLbs", String(weightCap.overallLbs));
-      const classCaps = serializeClassCaps(weightCap.byClass);
-      if (classCaps) params.set("classCaps", classCaps);
-      const res = await fetch(`/api/scout?${params}`);
+      const key = await prepareScoutQuery(true);
+      const { cacheDate } = currentScoutQuery();
+      const res = await fetch(`/api/scout?${scoutParams(refresh, queryDat)}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scout failed");
-      if (requestId !== scoutRequestRef.current) return;
-      setScout(mergeExtensionLoads(data, extensionHeldRef.current));
+      if (requestId !== scoutRequestRef.current || displayedQueryKeyRef.current !== key) return;
+      const merged = mergeExtensionLoads(data, extensionHeldRef.current);
+      setScout(merged);
+      if (merged.sources?.length) setBoardSources(merged.sources);
+      writeClientScoutCache(key, cacheDate, merged);
       await loadDatConnector();
     } catch (err) {
       if (requestId !== scoutRequestRef.current) return;
@@ -388,7 +458,7 @@ export function AppShell() {
     } finally {
       if (!holdScouting && requestId === scoutRequestRef.current) setScouting(false);
     }
-  }, [origin, preferredDest, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, destDeadhead, dateStart, dateEnd, loadType, lengthFt, includeDeadhead, searchBackHours, loadDatConnector]);
+  }, [prepareScoutQuery, currentScoutQuery, scoutParams, loadDatConnector]);
 
   const loadFleet = useCallback(async () => {
     const res = await fetch("/api/fleet");
@@ -604,6 +674,34 @@ export function AppShell() {
     await loadScout(true);
   }, [loadScout]);
 
+  const clearScoutFilters = useCallback(() => {
+    if (scouting) return;
+    scoutHoldEmptyRef.current = true;
+    displayedQueryKeyRef.current = "";
+    activeExtensionRequestRef.current = "";
+    extensionHeldRef.current = [];
+    scoutRequestRef.current += 1;
+    setScout(null);
+    setExtensionSyncNote("");
+    setOrigin("");
+    setMaxDeadhead("");
+    setPreferredDest("");
+    setDestDeadhead("");
+    setEquipmentCodes(parseEquipmentSelection("all"));
+    setEquipmentMode("all");
+    setLoadType("both");
+    setLengthFt("");
+    setWeightLbs("");
+    setWeightCap(EMPTY_WEIGHT_CAP);
+    setDateStart("");
+    setDateEnd("");
+    setIncludeDeadhead(true);
+    setSearchBackHours("24");
+    setTargetRpm("2.25");
+    setFilterSource("all");
+    clearDisplayedExtensionLoads().catch(() => undefined);
+  }, [scouting]);
+
   const refreshLoads = useCallback(async () => {
     const originPlace = parseOrigin(origin);
     const destPlace = preferredDest.trim() ? parseOrigin(preferredDest) : null;
@@ -637,6 +735,7 @@ export function AppShell() {
     setScouting(true);
     setError("");
     scoutStatusLockRef.current = true;
+    await prepareScoutQuery(true);
     const boardNames = [
       extensionStatusRef.current?.truckerToolsOpen || extensionStatusRef.current?.truckerToolsLive ? "Trucker Tools" : "",
       extensionStatusRef.current?.truckSmarterOpen || extensionStatusRef.current?.truckSmarterLive ? "TruckSmarter" : "",
@@ -655,6 +754,7 @@ export function AppShell() {
       try {
         if (boards.length) {
           const requestId = `scout-${Date.now()}`;
+          activeExtensionRequestRef.current = requestId;
           const result = await requestExtensionScout({
             ...searchBody,
             boards,
@@ -753,8 +853,9 @@ export function AppShell() {
     } finally {
       scoutStatusLockRef.current = false;
       setScouting(false);
+      setExtensionSyncNote((current) => (/^Scouting\b/.test(current) || /Retrying .+ in the background tab/.test(current) ? "" : current));
     }
-  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, showExtensionLoads, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
+  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, prepareScoutQuery, showExtensionLoads, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -822,6 +923,7 @@ export function AppShell() {
   }, []);
 
   useEffect(() => {
+    if (scoutHoldEmptyRef.current) return;
     loadScout(true);
     // Re-query public boards when DAT-aligned search fields change. DAT One and Trucker Tools are queried only on Scout Live Loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -910,6 +1012,9 @@ export function AppShell() {
       if (event.data.type === "HAULDESK_BOARD_STATUS") applyStatus(event.data.payload || {});
       if (event.data.type === "HAULDESK_EXTENSION_LOADS") {
         const payload = event.data.payload || {};
+        if (scoutHoldEmptyRef.current) return;
+        if (payload.reason === "scout" && payload.requestId && payload.requestId !== activeExtensionRequestRef.current) return;
+        if (scoutStatusLockRef.current && payload.requestId !== activeExtensionRequestRef.current) return;
         if (payload.error && !(Array.isArray(payload.loads) && payload.loads.length) && !(Array.isArray(payload.notes) && payload.notes.length)) {
           setExtensionSyncNote(String(payload.error));
           setError(String(payload.error));
@@ -1291,7 +1396,7 @@ export function AppShell() {
           </button>
           <span className="badge live">NWS live</span>
           <LoadBoardsMenu
-            sources={scout?.sources ?? []}
+            sources={scout?.sources?.length ? scout.sources : boardSources}
             datLive={extensionConnected ? Boolean(extensionStatus?.datLive) : datPill.tone === "connected"}
             datNote={extensionConnected ? (extensionStatus?.datNote || "Open a signed-in DAT One tab to stand by.") : (datSync?.note || datConnector?.note || "DAT One is not connected.")}
             truckerToolsLive={extensionConnected ? Boolean(extensionStatus?.truckerToolsLive) : Boolean(ttSync?.connected)}
@@ -1377,14 +1482,17 @@ export function AppShell() {
                       Public boards plus DAT One, Trucker Tools, and TruckSmarter when connected. Cached results stay labeled.
                     </p>
                   </div>
-                  <button className="primary scout-button" onClick={() => refreshLoads().catch((err) => {
-                    const message = err instanceof Error ? err.message : "Scout Live Loads failed.";
-                    setError(message);
-                    setExtensionSyncNote(message);
-                    setScouting(false);
-                  })} disabled={scouting || datSync?.busy || ttSync?.busy}>
-                    {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" ? <><span className="scout-spinner" aria-hidden="true" />Scouting…</> : "Scout Live Loads"}
-                  </button>
+                  <div className="scout-actions">
+                    <button type="button" className="ghost scout-clear" onClick={clearScoutFilters} disabled={scouting} aria-label="Clear scout filters">Clear</button>
+                    <button className="primary scout-button" onClick={() => refreshLoads().catch((err) => {
+                      const message = err instanceof Error ? err.message : "Scout Live Loads failed.";
+                      setError(message);
+                      setExtensionSyncNote(message);
+                      setScouting(false);
+                    })} disabled={scouting || datSync?.busy || ttSync?.busy}>
+                      {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" ? <><span className="scout-spinner" aria-hidden="true" />Scouting…</> : "Scout Live Loads"}
+                    </button>
+                  </div>
                 </div>
                 {extensionSyncNote ? <p className="small scout-status" role="status" aria-live="polite" style={{ margin: 0 }}>{extensionSyncNote}</p> : null}
                 <div className="dat-search-bar">

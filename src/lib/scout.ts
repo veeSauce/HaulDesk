@@ -25,6 +25,8 @@ import {
 } from "@/lib/equipment";
 import { extractEmail } from "@/lib/pick-email";
 import { normalizePickupDate } from "@/lib/pickup";
+import { parseCacheDate, scoutQueryKey } from "@/lib/scout-query";
+import { readScoutQueryCache, writeScoutQueryCache } from "@/lib/scout-query-cache";
 import {
   applyScoutSearchFilters,
   parseIsoDate,
@@ -689,6 +691,7 @@ export async function scoutLoads(options: {
   queryDat?: boolean;
   preferExtension?: boolean;
   owner?: string;
+  cacheDate?: string;
 }): Promise<ScoutResult> {
   const parsed = parseOrigin(options.origin) ?? { city: "Chicago", state: "IL" };
   if (!isStateCode(parsed.state)) throw new Error("Origin state must be a US state code");
@@ -715,8 +718,22 @@ export async function scoutLoads(options: {
   const truckerTools = truckerToolsSessionPublic();
   const preferExtension = Boolean(options.preferExtension);
   const owner = String(options.owner || "");
+  const cacheDate = parseCacheDate(options.cacheDate);
+  const queryKey = scoutQueryKey({
+    origin: String(options.origin ?? ""),
+    maxDeadhead: options.maxDeadhead,
+    destination,
+    destDeadhead,
+    equipment: equipmentKey,
+    equipmentMode,
+    loadType,
+    lengthFt,
+    weightLbs: weightCap.overallLbs,
+    dateStart,
+    dateEnd,
+  }, cacheDate);
   const extensionStamp = preferExtension && owner ? await extensionStoreStamp(owner) : "";
-  const key = `v12|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
+  const key = `v13|${cacheDate}|${queryKey}|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
   const now = Date.now();
   memory.scoutMemos ??= new Map();
   memory.scoutInflights ??= new Map();
@@ -731,30 +748,15 @@ export async function scoutLoads(options: {
   const generation = (memory.scoutGenerations.get(owner) ?? 0) + 1;
   memory.scoutGenerations.set(owner, generation);
   const run = (async () => {
-    const cached = await readCache(owner).catch(() => null);
+    const cached = await readScoutQueryCache(owner, queryKey, cacheDate).catch(() => null);
     if (
       !options.refresh &&
-      !preferExtension &&
       cached &&
-      cached.origin === origin &&
-      cached.equipment === equipmentKey &&
-      (cached.equipmentMode || "all") === equipmentMode &&
-      (cached.maxWeightLbs ?? null) === weightCap.overallLbs &&
-      (cached.classCaps || "") === classCapsKey &&
       cached.equipmentSchema === 4 &&
-      (cached.pickupDate || "") === pickupDate &&
-      (cached.dateEnd || cached.pickupDate || "") === dateEnd &&
-      (cached.destination || "") === destination &&
-      (cached.loadType || "both") === loadType &&
-      (cached.includeDeadhead !== false) === includeDeadhead &&
       cached.summary?.duplicatesMerged != null &&
       Array.isArray(cached.topPicks) &&
-      cached.sources.some((source) => source.id === "dat") &&
-      cached.sources.some((source) => source.id === "truckertools") &&
-      cached.sources.some((source) => source.id === "trucksmarter") &&
       cached.cargoSchema === 1 &&
-      cached.pickupSchema === 2 &&
-      Date.now() - new Date(cached.fetchedAt).getTime() < 8 * 60_000
+      cached.pickupSchema === 2
     ) {
       if (owner) memory.scoutMemos?.set(owner, { key, at: Date.now(), result: cached });
       return cached;
@@ -921,6 +923,7 @@ export async function scoutLoads(options: {
     };
     if (generation === memory.scoutGenerations?.get(owner)) {
       await writeCache(owner, result).catch(() => undefined);
+      await writeScoutQueryCache(owner, queryKey, cacheDate, result).catch(() => undefined);
       if (owner) memory.scoutMemos?.set(owner, { key, at: Date.now(), result });
     }
     return result;
@@ -937,4 +940,8 @@ export async function latestScout(owner: string): Promise<ScoutResult | null> {
   const memo = owner ? memory.scoutMemos?.get(owner) : undefined;
   if (memo) return memo.result;
   return readCache(owner);
+}
+
+export async function sameDayScoutQuery(owner: string, queryKey: string, cacheDate: string): Promise<ScoutResult | null> {
+  return readScoutQueryCache(owner, queryKey, cacheDate);
 }

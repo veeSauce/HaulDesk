@@ -131,3 +131,11 @@ export async function clearExtensionLoads() {
     body: JSON.stringify({ extensionActive: false }),
   }).catch(() => undefined);
 }
+
+export async function clearDisplayedExtensionLoads() {
+  await fetch("/api/loads/extension-sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clearLoads: true }),
+  }).catch(() => undefined);
+}

@@ -83,6 +83,17 @@ export async function setExtensionActive(owner: string, active: boolean) {
   await writeStore(owner, current);
 }
 
+export async function clearExtensionLoadBuckets(owner: string) {
+  const current = await readStore(owner);
+  const now = new Date().toISOString();
+  await writeStore(owner, {
+    active: current.active,
+    dat: { loads: [], updatedAt: now },
+    truckertools: { loads: [], updatedAt: now },
+    trucksmarter: { loads: [], updatedAt: now },
+  });
+}
+
 export async function replaceExtensionLoads(owner: string, loads: ExtensionLoad[], sources?: ExtensionSource[]) {
   const current = await readStore(owner);
   const now = new Date().toISOString();
