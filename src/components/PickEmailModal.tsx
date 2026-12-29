@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SAMPLE_DISPATCHER_PROFILE, buildPickEmail, mailtoHref, originalPostingAction, type DispatcherProfile, type PickRecipientMode } from "@/lib/pick-email";
 import type { LiveDriver, LoadRecord } from "@/lib/types";
 
@@ -40,6 +40,14 @@ export function PickEmailModal({
   const [busy, setBusy] = useState(false);
   const [mailto, setMailto] = useState("");
   const posting = originalPostingAction(load);
+  const brokerEmailInput = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      brokerEmailInput.current?.scrollIntoView({ block: "center" });
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [load.id]);
 
   useEffect(() => {
     Promise.all([
@@ -247,7 +255,7 @@ export function PickEmailModal({
         {mode !== "driver" ? (
           <label className="field" style={{ marginTop: 10 }}>
             <span>Broker email</span>
-            <input value={brokerEmail} onChange={(e) => setBrokerEmail(e.target.value)} placeholder="Broker email, or your test email while testing" />
+            <input ref={brokerEmailInput} value={brokerEmail} onChange={(e) => setBrokerEmail(e.target.value)} placeholder="Broker email, or your test email while testing" />
           </label>
         ) : null}
         {mode !== "broker" ? (

@@ -1654,9 +1654,9 @@ export function AppShell() {
                           <td>{load.loadedMiles ?? "—"}</td>
                           <td>
                             {load.broker}
-                            {load.contact || load.brokerPhone || load.brokerMc || load.brokerDot || load.csDtp ? (
+                            {load.brokerEmail || load.contact || load.brokerPhone || load.brokerMc || load.brokerDot || load.csDtp ? (
                               <span className="cargo-detail">
-                                {[load.contact, load.brokerPhone && load.brokerPhone !== load.contact ? load.brokerPhone : "", load.brokerMc ? `MC ${load.brokerMc}` : "", load.brokerDot ? `DOT ${load.brokerDot}` : "", load.csDtp ? `CS/DTP ${load.csDtp}` : ""].filter(Boolean).join(" · ")}
+                                {[load.brokerEmail, load.contact, load.brokerPhone && load.brokerPhone !== load.contact ? load.brokerPhone : "", load.brokerMc ? `MC ${load.brokerMc}` : "", load.brokerDot ? `DOT ${load.brokerDot}` : "", load.csDtp ? `CS/DTP ${load.csDtp}` : ""].filter(Boolean).join(" · ")}
                               </span>
                             ) : null}
                           </td>

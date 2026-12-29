@@ -92,13 +92,14 @@ export function requestExtensionScout(payload: Record<string, unknown>) {
     const timer = window.setTimeout(() => {
       window.removeEventListener("message", onMessage);
       reject(new Error("The HaulDesk extension did not answer."));
-    }, 120000);
+    }, 180000);
     function onMessage(event: MessageEvent) {
       if (event.source !== window || !event.data || event.data.source !== "hauldesk-bridge") return;
       if (event.data.type !== "HAULDESK_EXTENSION_LOADS") return;
       const body = (event.data.payload || {}) as ExtensionLoadPayload;
       if (body.requestId && body.requestId !== requestId) return;
       if (body.reason === "sync") return;
+      if (body.board) return;
       const hasLoads = Array.isArray(body.loads) && body.loads.length > 0;
       const hasNote = Array.isArray(body.notes) && body.notes.length > 0;
       if (body.error && !hasLoads && !hasNote && !body.meta) return;

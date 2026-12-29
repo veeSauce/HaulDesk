@@ -14,11 +14,11 @@
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
     if ((event.data.type !== "TS_SEARCH_BODY" && event.data.type !== "TS_API_BODY") || typeof event.data.body !== "string") return;
     lastBodies.push({ url: String(event.data.url || ""), body: event.data.body });
-    if (lastBodies.length > 12) lastBodies.shift();
-    const parsed = loadsFromBodies([event.data.body]);
+    if (lastBodies.length > 40) lastBodies.shift();
+    const parsed = loadsFromBodies(lastBodies);
     if (parsed.length) {
-      cachedLoads = parsed;
-      if (scoutArmed) pushLoads(parsed, activeRequestId, "network");
+      cachedLoads = mergeDomContacts(parsed, loadsFromDom());
+      if (scoutArmed) pushLoads(cachedLoads, activeRequestId, "network");
     }
   });
 
@@ -178,21 +178,200 @@
     return value && typeof value === "object" ? value : {};
   }
 
-  function textField(row, keys) {
+  function normKey(key) {
+    return String(key || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function fieldValue(row, keys) {
+    const record = asRecord(row);
+    const wanted = keys.map(normKey);
     for (const key of keys) {
-      const value = row[key];
-      if (typeof value === "string" && value.trim()) return value.trim();
-      if (typeof value === "number") return String(value);
+      if (record[key] != null && record[key] !== "") return record[key];
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (value == null || value === "") continue;
+      if (wanted.includes(normKey(key))) return value;
     }
     return "";
   }
 
+  function textField(row, keys) {
+    const value = fieldValue(row, keys);
+    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number") return String(value);
+    return "";
+  }
+
+  const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+  const EMAIL_KEYS = ["brokerEmail", "contactEmail", "email", "dispatchEmail", "biddingEmail", "bookingEmail", "posterEmail", "replyEmail", "bidEmail", "emailAddress", "contactEmailAddress"];
+  const PHONE_KEYS = ["brokerPhone", "contactPhone", "phone", "phoneNumber", "dispatchPhone", "biddingPhone", "bookingPhone", "posterPhone", "mobile", "cell"];
+  const CONTACT_KEY_RE = /broker|contact|poster|dispatch|booking|bid|email|phone/i;
+  const USER_KEY_RE = /^(user|account|profile|carrier|driver|session|auth|viewer)/i;
+  const BLOCKED_KEY_RE = /password|passwd|token|authorization|cookie|secret|refresh|session/i;
+  const PLATFORM_EMAIL_RE = /@(?:[a-z0-9-]+\.)*trucksmarter\.com$/i;
+
+  function unwrapValue(value) {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      if (value.value != null && value.value !== "") return value.value;
+      if (typeof value.email === "string") return value.email;
+      if (typeof value.phone === "string") return value.phone;
+    }
+    return value;
+  }
+
   function extractEmail(...values) {
     for (const value of values) {
-      const match = String(value || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-      if (match) return match[0];
+      const match = String(unwrapValue(value) || "").match(EMAIL_RE);
+      if (!match) continue;
+      if (PLATFORM_EMAIL_RE.test(match[0])) continue;
+      return match[0];
     }
     return "";
+  }
+
+  function emailFromUnknown(value) {
+    const raw = unwrapValue(value);
+    if (typeof raw === "string") return extractEmail(raw);
+    if (raw && typeof raw === "object") {
+      return extractEmail(fieldValue(raw, EMAIL_KEYS), raw.email, raw.value);
+    }
+    return "";
+  }
+
+  function attributeLabel(row) {
+    return String(fieldValue(row, ["name", "key", "type", "attribute", "field", "label"]) || "");
+  }
+
+  function extractEmailDeep(value, depth, seen, contactScope) {
+    if (depth > 8 || value == null) return "";
+    if (typeof value === "string") return contactScope ? extractEmail(value) : "";
+    if (typeof value !== "object") return "";
+    if (seen.has(value)) return "";
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const record = asRecord(item);
+        const label = attributeLabel(record);
+        if (label && (EMAIL_KEYS.map(normKey).includes(normKey(label)) || /email/i.test(label))) {
+          const found = extractEmail(record.value, record.email, record.text) || extractEmailDeep(item, depth + 1, seen, true);
+          if (found) return found;
+        }
+        const found = extractEmailDeep(item, depth + 1, seen, contactScope);
+        if (found) return found;
+      }
+      return "";
+    }
+    const direct = extractEmail(fieldValue(value, EMAIL_KEYS));
+    if (direct && contactScope) return direct;
+    if (direct && EMAIL_KEYS.some((key) => fieldValue(value, [key]))) return direct;
+    for (const [key, nested] of Object.entries(value)) {
+      if (BLOCKED_KEY_RE.test(key) || USER_KEY_RE.test(key)) continue;
+      const nextScope = contactScope || CONTACT_KEY_RE.test(key);
+      if (EMAIL_KEYS.map(normKey).includes(normKey(key)) || /email/i.test(key)) {
+        const found = emailFromUnknown(nested) || extractEmailDeep(nested, depth + 1, seen, true);
+        if (found) return found;
+      }
+      if (nextScope) {
+        const found = emailFromUnknown(nested) || extractEmailDeep(nested, depth + 1, seen, true);
+        if (found) return found;
+      } else if (nested && typeof nested === "object") {
+        const found = extractEmailDeep(nested, depth + 1, seen, false);
+        if (found) return found;
+      }
+    }
+    return "";
+  }
+
+  function brokerEmailFrom(row) {
+    const record = asRecord(row);
+    return extractEmail(
+      fieldValue(record, EMAIL_KEYS),
+      fieldValue(asRecord(record.broker || record.brokerInfo), EMAIL_KEYS),
+      fieldValue(asRecord(record.contact || record.contactInfo), EMAIL_KEYS),
+      fieldValue(asRecord(record.poster), EMAIL_KEYS),
+      fieldValue(asRecord(asRecord(record.broker).contact), EMAIL_KEYS),
+    ) || extractEmailDeep(record, 0, new Set(), false);
+  }
+
+  function phoneFrom(value) {
+    const text = String(unwrapValue(value) || "").trim();
+    if (!text) return "";
+    const match = text.match(/\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}/);
+    return match ? match[0] : (/^\+?[\d().\-\s]{7,20}$/.test(text) ? text : "");
+  }
+
+  function extractPhoneDeep(value, depth, seen, contactScope) {
+    if (depth > 8 || value == null) return "";
+    if (typeof value === "string" || typeof value === "number") return contactScope ? phoneFrom(value) : "";
+    if (typeof value !== "object") return "";
+    if (seen.has(value)) return "";
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const record = asRecord(item);
+        const label = attributeLabel(record);
+        if (label && (PHONE_KEYS.map(normKey).includes(normKey(label)) || /phone|mobile|cell/i.test(label))) {
+          const found = phoneFrom(record.value ?? record.phone ?? record.text);
+          if (found) return found;
+        }
+        const found = extractPhoneDeep(item, depth + 1, seen, contactScope);
+        if (found) return found;
+      }
+      return "";
+    }
+    for (const [key, nested] of Object.entries(value)) {
+      if (BLOCKED_KEY_RE.test(key) || USER_KEY_RE.test(key)) continue;
+      const nextScope = contactScope || CONTACT_KEY_RE.test(key);
+      if (PHONE_KEYS.map(normKey).includes(normKey(key)) || /phone|mobile|cell/i.test(key)) {
+        const found = phoneFrom(nested) || extractPhoneDeep(nested, depth + 1, seen, true);
+        if (found) return found;
+      } else if (nextScope) {
+        const found = phoneFrom(nested) || extractPhoneDeep(nested, depth + 1, seen, true);
+        if (found) return found;
+      } else if (nested && typeof nested === "object") {
+        const found = extractPhoneDeep(nested, depth + 1, seen, false);
+        if (found) return found;
+      }
+    }
+    return "";
+  }
+
+  function brokerPhoneFrom(row) {
+    const record = asRecord(row);
+    return phoneFrom(fieldValue(record, PHONE_KEYS))
+      || phoneFrom(fieldValue(asRecord(record.broker || record.brokerInfo || record.company), PHONE_KEYS))
+      || phoneFrom(fieldValue(asRecord(record.contact || record.contactInfo), PHONE_KEYS))
+      || phoneFrom(fieldValue(asRecord(record.poster), PHONE_KEYS))
+      || phoneFrom(fieldValue(asRecord(asRecord(record.broker).contact), PHONE_KEYS))
+      || extractPhoneDeep(record, 0, new Set(), false);
+  }
+
+  function brokerNameFrom(row) {
+    const record = asRecord(row);
+    const broker = record.broker || record.brokerInfo || record.company;
+    if (typeof broker === "string" && broker.trim() && !EMAIL_RE.test(broker)) return broker.trim();
+    return textField(asRecord(broker), ["name", "companyName", "displayName", "brokerName"])
+      || textField(record, ["brokerName", "companyName", "displayName"])
+      || textField(asRecord(record.poster), ["name", "companyName", "displayName"])
+      || "";
+  }
+
+  function brokerMcFrom(row) {
+    const record = asRecord(row);
+    return textField(asRecord(record.broker || record.brokerInfo || record.company), ["mc", "mcNumber"])
+      || textField(record, ["brokerMc", "mcNumber", "mc"])
+      || textField(asRecord(record.contact || record.contactInfo), ["mc", "mcNumber"]);
+  }
+
+  function loadIdFrom(row) {
+    return textField(row, ["loadId", "id", "loadNumber", "uuid", "externalId", "displayLoadId"]);
+  }
+
+  function loadUrl(id, href) {
+    const raw = String(href || "");
+    if (raw.startsWith("https://app.trucksmarter.com/load/")) return raw.split("?")[0];
+    if (id) return `https://app.trucksmarter.com/load/${encodeURIComponent(id)}`;
+    return BOARD_URL;
   }
 
   const STATE_CODES = {
@@ -222,12 +401,22 @@
     const nested = asRecord(row.location || row.address || row.place || row.geo);
     const city = titleCase(textField(row, ["city", "originCity", "destinationCity", "destCity", "pickupCity", "deliveryCity", "name"]) || textField(nested, ["city", "name"]));
     const state = stateCode(textField(row, ["state", "stateCode", "originState", "destinationState", "destState", "pickupState", "deliveryState", "province"]) || textField(nested, ["state", "stateCode"]));
-    return { city, state, when: textField(row, ["scheduledAt", "pickupDate", "date", "when", "startDate", "appointmentStart"]) };
+    return { city, state, when: textField(row, ["scheduledAt", "pickupDate", "date", "when", "startDate", "appointmentStart", "appointmentStartTime"]) };
   }
 
   function stopKind(stop) {
     const row = asRecord(stop);
     return String(row.type || row.stopType || row.kind || row.locationType || "").toLowerCase();
+  }
+
+  function isPickupStop(stop) {
+    const kind = stopKind(stop);
+    return kind === "p" || /pick|origin|pu/.test(kind);
+  }
+
+  function isDropStop(stop) {
+    const kind = stopKind(stop);
+    return kind === "d" || /drop|dest|deliver/.test(kind);
   }
 
   function stopsOf(row) {
@@ -241,8 +430,8 @@
     const row = asRecord(raw);
     if (!row || Array.isArray(raw)) return false;
     const stops = stopsOf(row);
-    const pickupStop = stops.find((stop) => /pick|origin|pu/.test(stopKind(stop))) || stops[0];
-    const dropStop = [...stops].reverse().find((stop) => /drop|dest|deliver|do/.test(stopKind(stop))) || stops[stops.length - 1];
+    const pickupStop = stops.find(isPickupStop) || stops[0];
+    const dropStop = [...stops].reverse().find(isDropStop) || stops[stops.length - 1];
     const origin = placeFrom(row.origin || row.pickup || row.pickupLocation || row.originLocation || pickupStop || row);
     const dest = placeFrom(row.destination || row.dropoff || row.delivery || row.dest || row.deliveryLocation || dropStop || {});
     const flatOrigin = titleCase(textField(row, ["originCity", "pickupCity", "origCity"]));
@@ -251,28 +440,30 @@
   }
 
   function collectLoadRows(value, out, depth) {
-    if (depth > 7 || value == null) return;
+    if (depth > 8 || value == null) return;
     if (Array.isArray(value)) {
       const loadLike = value.filter(looksLikeLoad);
       if (loadLike.length) {
         for (const row of loadLike) out.push(row);
         return;
       }
-      for (const item of value.slice(0, 60)) collectLoadRows(item, out, depth + 1);
+      for (const item of value.slice(0, 80)) collectLoadRows(item, out, depth + 1);
       return;
     }
     if (typeof value !== "object") return;
-    const row = value;
-    for (const key of ["data", "loads", "results", "items", "content", "records", "rows", "payload", "body", "ungroupedLoads", "searchResults"]) {
-      if (key in row) collectLoadRows(row[key], out, depth + 1);
+    if (looksLikeLoad(value)) {
+      out.push(value);
+      return;
     }
+    const row = value;
+    for (const nested of Object.values(row)) collectLoadRows(nested, out, depth + 1);
   }
 
   function normalizeSearchLoad(raw) {
     const row = asRecord(raw);
     const stops = stopsOf(row);
-    const pickupStop = stops.find((stop) => /pick|origin|pu/.test(stopKind(stop))) || stops[0];
-    const dropStop = [...stops].reverse().find((stop) => /drop|dest|deliver|do/.test(stopKind(stop))) || stops[stops.length - 1];
+    const pickupStop = stops.find(isPickupStop) || stops[0];
+    const dropStop = [...stops].reverse().find(isDropStop) || stops[stops.length - 1];
     const originStop = placeFrom(pickupStop);
     const destStop = placeFrom(dropStop);
     const originNested = placeFrom(row.origin || row.pickup || row.pickupLocation || row.originLocation);
@@ -289,7 +480,7 @@
     };
     if (!origin.city || !dest.city || !origin.state || !dest.state) return null;
     const broker = asRecord(row.broker || row.brokerInfo || row.company);
-    const id = textField(row, ["loadId", "id", "loadNumber", "uuid", "externalId"]) || `${origin.city}-${dest.city}`;
+    const id = loadIdFrom(row) || `${origin.city}-${dest.city}`;
     const pickup = (origin.when || textField(row, ["pickupDate", "pickupStart", "availableDate", "pickupTime"])).slice(0, 10);
     const rate = money(row.price) ?? money(row.rate) ?? money(row.postedRate) ?? money(row.totalRate) ?? money(row.rateAmount) ?? money(asRecord(row.pricing).price);
     const weight = num(row.weight) ?? num(row.weightLbs) ?? num(row.weight_lbs);
@@ -297,11 +488,13 @@
     const length = num(row.length) ?? num(row.lengthFt) ?? num(row.trailerLength) ?? num(row.trailer_length);
     const rpm = money(row.ratePerMile) ?? (rate && miles ? Math.round((rate / miles) * 100) / 100 : null);
     const href = textField(row, ["url", "loadUrl", "deepLink", "link"]);
+    const contact = asRecord(row.contact);
+    const poster = asRecord(row.poster);
     return {
       id: `ts-${id}`,
       source: SOURCE,
       sourceId: id,
-      sourceUrl: href.startsWith("https://app.trucksmarter.com/") ? href : `${BOARD_URL}?loadId=${encodeURIComponent(id)}`,
+      sourceUrl: loadUrl(id, href),
       sourceKind: "live",
       originCity: origin.city,
       originState: origin.state,
@@ -319,29 +512,103 @@
       postedRate: rate,
       rateNote: rate ? "Posted" : "No rate posted",
       loadedRpm: rpm,
-      broker: textField(broker, ["name", "companyName"]) || textField(row, ["brokerName", "companyName"]) || "TruckSmarter posting",
-      brokerEmail: extractEmail(broker.email, row.brokerEmail, row.email),
-      brokerPhone: textField(broker, ["phone", "phoneNumber"]) || textField(row, ["brokerPhone", "phone"]),
-      brokerMc: textField(broker, ["mc", "mcNumber"]) || textField(row, ["brokerMc", "mcNumber", "mc"]),
-      brokerDot: textField(broker, ["dot", "usdot", "dotNumber"]) || textField(row, ["brokerDot", "usdot"]),
-      contact: textField(broker, ["contact", "contactName"]) || textField(row, ["contact"]),
+      broker: brokerNameFrom(row) || textField(poster, ["name", "companyName"]) || "TruckSmarter posting",
+      brokerEmail: brokerEmailFrom(row),
+      brokerPhone: brokerPhoneFrom(row),
+      brokerMc: brokerMcFrom(row),
+      brokerDot: textField(broker, ["dot", "usdot", "dotNumber"]) || textField(row, ["brokerDot", "usdot"]) || textField(contact, ["dot", "usdot"]),
+      contact: textField(broker, ["contact", "contactName"]) || textField(contact, ["name", "contactName"]) || textField(row, ["contactName"]),
     };
+  }
+
+  function parsePayload(body) {
+    let payload = body;
+    for (let i = 0; i < 3 && typeof payload === "string"; i += 1) {
+      try { payload = JSON.parse(payload); } catch { return null; }
+    }
+    return payload;
+  }
+
+  function mergeLoadContacts(existing, next) {
+    if (!existing || !next) return existing;
+    existing.brokerEmail = existing.brokerEmail || next.brokerEmail || "";
+    existing.brokerPhone = existing.brokerPhone || next.brokerPhone || "";
+    existing.brokerMc = existing.brokerMc || next.brokerMc || "";
+    if ((!existing.broker || existing.broker === "TruckSmarter posting") && next.broker && next.broker !== "TruckSmarter posting") {
+      existing.broker = next.broker;
+    }
+    if (!/\/load\//i.test(existing.sourceUrl || "") && next.sourceUrl) existing.sourceUrl = next.sourceUrl;
+    return existing;
+  }
+
+  function contactPatchId(row) {
+    const explicit = textField(row, ["loadId", "loadNumber", "uuid", "externalId", "displayLoadId"]);
+    if (explicit) return explicit;
+    if (looksLikeLoad(row)) return textField(row, ["id"]);
+    return "";
+  }
+
+  function contactPatchFrom(row) {
+    const id = contactPatchId(row);
+    if (!id) return null;
+    const email = brokerEmailFrom(row);
+    const phone = brokerPhoneFrom(row);
+    const mc = brokerMcFrom(row);
+    const name = brokerNameFrom(row);
+    if (!email && !phone && !mc && !name) return null;
+    return {
+      id: `ts-${id}`,
+      sourceId: id,
+      broker: name,
+      brokerEmail: email,
+      brokerPhone: phone,
+      brokerMc: mc,
+      sourceUrl: loadUrl(id, textField(row, ["url", "loadUrl", "deepLink", "link"])),
+    };
+  }
+
+  function collectContactRows(value, out, depth, seen) {
+    if (depth > 8 || value == null) return;
+    if (typeof value !== "object") return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value.slice(0, 80)) collectContactRows(item, out, depth + 1, seen);
+      return;
+    }
+    const patch = contactPatchFrom(value);
+    if (patch) out.push(patch);
+    for (const [key, nested] of Object.entries(value)) {
+      if (BLOCKED_KEY_RE.test(key) || USER_KEY_RE.test(key)) continue;
+      collectContactRows(nested, out, depth + 1, seen);
+    }
   }
 
   function loadsFromBodies(bodies) {
     const loads = [];
-    const seen = new Set();
+    const byId = new Map();
     for (const entry of bodies) {
       const body = typeof entry === "string" ? entry : entry && entry.body;
-      let payload = null;
-      try { payload = JSON.parse(body); } catch { continue; }
+      const payload = parsePayload(body);
+      if (payload == null) continue;
       const rows = [];
       collectLoadRows(payload, rows, 0);
       for (const row of rows) {
         const load = normalizeSearchLoad(row);
-        if (!load || seen.has(load.id)) continue;
-        seen.add(load.id);
+        if (!load) continue;
+        const existing = byId.get(load.id);
+        if (existing) {
+          mergeLoadContacts(existing, load);
+          continue;
+        }
+        byId.set(load.id, load);
         loads.push(load);
+      }
+      const patches = [];
+      collectContactRows(payload, patches, 0, new Set());
+      for (const patch of patches) {
+        const existing = byId.get(patch.id);
+        if (existing) mergeLoadContacts(existing, patch);
       }
     }
     return loads.slice(0, 80);
@@ -382,8 +649,11 @@
       const equipmentMatch = text.match(/\b(Van|Cargo Van|Flatbed|Reefer|Straight Box Truck|Conestoga|Container|Step Deck|Power Only|Tanker|Hotshot)\b/i);
       const brokerMatch = text.match(/\b(?:broker|company)\s*[:\-]\s*([^|\n]{2,60}?)(?=\s+(?:MC\b|DOT\b|Open load\b)|$)/i);
       const brokerName = brokerMatch ? brokerMatch[1].replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/ig, "").replace(/\s+/g, " ").trim() : "";
-      const href = (card.querySelector("a[href]") && card.querySelector("a[href]").href) || location.href;
-      const loadId = card.getAttribute("data-load-id") || "";
+      const mailto = mailtoFrom(card);
+      const tel = telFrom(card);
+      const loadLink = [...card.querySelectorAll("a[href]")].map((link) => link.href).find((href) => /\/load\//i.test(href)) || "";
+      const href = loadLink || ((card.querySelector("a[href]") && card.querySelector("a[href]").href) || location.href);
+      const loadId = card.getAttribute("data-load-id") || ((href.match(/\/load\/([^/?#]+)/i) || [])[1] || "");
       const id = loadId || `${origin.city}-${origin.state}-${dest.city}-${dest.state}-${rateMatch ? rateMatch[1] : "na"}`;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -393,7 +663,7 @@
         id: `ts-${id}`,
         source: SOURCE,
         sourceId: id,
-        sourceUrl: href.startsWith("https://app.trucksmarter.com/") ? href : BOARD_URL,
+        sourceUrl: loadUrl(loadId, href),
         sourceKind: "live",
         originCity: origin.city,
         originState: origin.state,
@@ -412,12 +682,65 @@
         rateNote: postedRate ? "Posted" : "No rate posted",
         loadedRpm: rpmMatch ? num(rpmMatch[1]) : postedRate && miles ? Math.round((postedRate / miles) * 100) / 100 : null,
         broker: brokerName || "TruckSmarter posting",
-        brokerEmail: extractEmail(text),
-        brokerPhone: phoneMatch ? phoneMatch[0] : "",
+        brokerEmail: extractEmail(mailto, card.getAttribute("data-email"), card.querySelector("[data-email]") && card.querySelector("[data-email]").getAttribute("data-email"), text),
+        brokerPhone: tel || (phoneMatch ? phoneMatch[0] : ""),
         brokerMc: mcMatch ? mcMatch[1] : "",
       });
     }
+    const detail = detailDomContact();
+    if (detail) {
+      const existing = loads.find((load) => load.sourceId === detail.sourceId);
+      if (existing) mergeLoadContacts(existing, detail);
+    }
     return loads.slice(0, 80);
+  }
+
+  function mailtoFrom(root) {
+    return [...(root || document).querySelectorAll('a[href^="mailto:"]')]
+      .map((link) => extractEmail(decodeURIComponent(String(link.getAttribute("href") || "").replace(/^mailto:/i, "").split("?")[0])))
+      .find(Boolean) || "";
+  }
+
+  function telFrom(root) {
+    const link = [...(root || document).querySelectorAll('a[href^="tel:"]')][0];
+    return link ? phoneFrom(decodeURIComponent(String(link.getAttribute("href") || "").replace(/^tel:/i, ""))) : "";
+  }
+
+  function detailDomContact() {
+    const id = ((location.pathname || "").match(/\/load\/([^/?#]+)/i) || [])[1] || "";
+    if (!id) return null;
+    const root = document.body;
+    const text = String(root && root.innerText || "").replace(/\s+/g, " ").trim();
+    const labeledEmail = text.match(/(?:e-?mail|contact|broker)[^@]{0,48}([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/i);
+    const mcMatch = text.match(/\bMC[#\s-]*(\d{4,8})\b/i);
+    const phoneMatch = text.match(/\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}/);
+    return {
+      id: `ts-${id}`,
+      source: SOURCE,
+      sourceId: id,
+      sourceUrl: loadUrl(id, location.href),
+      sourceKind: "live",
+      originCity: "",
+      originState: "",
+      destCity: "",
+      destState: "",
+      equipment: "Van",
+      loadSize: "",
+      weightLbs: null,
+      lengthFt: null,
+      lengthLabel: "",
+      commodity: "",
+      pickupDate: "",
+      loadedMiles: null,
+      loadedMilesBasis: "",
+      postedRate: null,
+      rateNote: "No rate posted",
+      loadedRpm: null,
+      broker: "TruckSmarter posting",
+      brokerEmail: extractEmail(mailtoFrom(root), labeledEmail && labeledEmail[1]),
+      brokerPhone: telFrom(root) || (phoneMatch ? phoneMatch[0] : ""),
+      brokerMc: mcMatch ? mcMatch[1] : "",
+    };
   }
 
   function setNativeValue(input, value) {
@@ -456,10 +779,353 @@
     return true;
   }
 
+  function clickSearch() {
+    const button = [...document.querySelectorAll("button, [role=button]")].find((el) => {
+      if (!visible(el)) return false;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      return /^(search|search loads|find loads)$/i.test(text);
+    });
+    if (!button) return clickNamed("search loads") || clickNamed("find loads");
+    pointerClick(button);
+    return true;
+  }
+
+  function pointerClick(el) {
+    if (!el) return false;
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new PointerEvent("pointerdown", opts));
+    el.dispatchEvent(new MouseEvent("mousedown", opts));
+    el.dispatchEvent(new PointerEvent("pointerup", opts));
+    el.dispatchEvent(new MouseEvent("mouseup", opts));
+    el.dispatchEvent(new MouseEvent("click", opts));
+    return true;
+  }
+
+  function pressKey(target, key) {
+    if (!target) return;
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    target.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
+  }
+
+  async function typeInto(input, value) {
+    window.focus();
+    input.focus();
+    pointerClick(input);
+    setNativeValue(input, "");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "deleteContentBackward" }));
+    pressKey(input, "Backspace");
+    let typed = "";
+    for (const ch of String(value)) {
+      typed += ch;
+      setNativeValue(input, typed);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" }));
+      input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+      await sleep(20);
+    }
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function placeQuery(value) {
+    const parts = String(value || "").split(",");
+    const city = parts[0].trim();
+    const state = (parts[1] || "").trim().slice(0, 2).toUpperCase();
+    return { city, state, typed: state ? `${city}, ${state}` : city };
+  }
+
+  function locationInput(which) {
+    const name = which === "origin" ? "pickupLocations" : "deliveryLocations";
+    const named = [...document.querySelectorAll(`input[name="${name}"]`)].find((el) => visible(el) && !el.disabled);
+    if (named) return named;
+    const label = which === "origin" ? "pickup" : "delivery";
+    return fieldNear(label) || fieldNear(which === "origin" ? "origin" : "destination");
+  }
+
+  function locationRoot(which) {
+    const input = locationInput(which);
+    if (!input) return null;
+    return input.closest("[class*='LoadBoardMultiLocationCombobox'], [class*='DallasFormControl'], form, section")
+      || input.parentElement?.parentElement
+      || input.parentElement;
+  }
+
+  function locationText(which) {
+    const root = locationRoot(which);
+    const input = locationInput(which);
+    return `${root ? root.innerText || root.textContent || "" : ""} ${input && input.value ? input.value : ""}`.replace(/\s+/g, " ").trim();
+  }
+
+  function locationStuck(which, city, state) {
+    const text = locationText(which).toLowerCase();
+    if (!city) return !text || /anywhere|delivery|pickup/i.test(text);
+    return Boolean(text.includes(city.toLowerCase()) && (!state || text.includes(state.toLowerCase())));
+  }
+
+  async function clearLocation(which) {
+    const root = locationRoot(which);
+    if (root) {
+      const removers = [...root.querySelectorAll("button")].filter((el) => visible(el) && (/removeTagButton/i.test(el.className) || /remove|clear|delete/i.test(controlLabel(el) || el.getAttribute("aria-label") || "")));
+      for (const button of removers) {
+        pointerClick(button);
+        await sleep(120);
+      }
+    }
+    let input = locationInput(which);
+    if (!input) return;
+    input.focus();
+    setNativeValue(input, "");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "deleteContentBackward" }));
+    pressKey(input, "Backspace");
+    await sleep(150);
+  }
+
+  function suggestionScore(text, city, state) {
+    const value = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const cityName = city.toLowerCase();
+    const stateCode = state.toLowerCase();
+    if (!value || /search supports|anywhere|city$|^state$|^zone/.test(value)) return -1;
+    const stateHit = !stateCode || new RegExp(`\\b${stateCode}\\b`).test(value) || value.includes(stateCode);
+    if (value.startsWith(cityName) && stateHit) return 3;
+    if (value.includes(cityName) && stateHit) return 2;
+    if (value.includes(cityName)) return 1;
+    return -1;
+  }
+
+  function suggestionNodes() {
+    const nodes = [
+      ...document.querySelectorAll('[role="option"], [role="listbox"] li, [role="listbox"] button, [role="listbox"] div, [class*="dallas-option-item"], [class*="DallasSelectPopover"] button, [class*="DallasSelectPopover"] [role="option"]'),
+    ];
+    const seen = new Set();
+    return nodes.filter((el) => {
+      if (!visible(el) || seen.has(el)) return false;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length > 120) return false;
+      if ([...el.querySelectorAll('[role="option"], [class*="dallas-option-item"]')].some((child) => child !== el && visible(child))) return false;
+      seen.add(el);
+      return true;
+    });
+  }
+
+  async function waitForSuggestion(city, state) {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const ranked = suggestionNodes()
+        .map((el) => ({ el, score: suggestionScore(el.innerText || el.textContent || "", city, state) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score);
+      if (ranked[0]) return ranked[0].el;
+      await sleep(150);
+    }
+    return null;
+  }
+
+  async function pickLocation(which, value) {
+    if (!value) {
+      if (which === "destination") {
+        await clearLocation(which);
+        const leftover = locationText(which).toLowerCase();
+        return !/[a-z]{2,}/i.test(leftover.replace(/delivery|anywhere|pickup|remove|clear/gi, ""));
+      }
+      return false;
+    }
+    const query = placeQuery(value);
+    if (!query.city) return false;
+    let input = locationInput(which);
+    if (!input) return false;
+    if (locationStuck(which, query.city, query.state) && !input.value) return true;
+    await clearLocation(which);
+    input = locationInput(which) || input;
+    await typeInto(input, query.typed);
+    const match = await waitForSuggestion(query.city, query.state);
+    if (match) pointerClick(match);
+    await sleep(350);
+    if (!locationStuck(which, query.city, query.state)) {
+      input = locationInput(which) || input;
+      pressKey(input, "ArrowDown");
+      await sleep(200);
+      pressKey(input, "Enter");
+      await sleep(300);
+    }
+    return locationStuck(which, query.city, query.state);
+  }
+
+  const TS_TRAILER_LABELS = {
+    V: ["Dry Van", "Van"],
+    F: ["Flatbed"],
+    R: ["Reefer"],
+    S: ["Dry Van", "Cargo Van"],
+    SB: ["Box Truck"],
+    N: ["Conestoga"],
+    C: ["Container"],
+    D: ["Step Deck"],
+    K: ["Gooseneck"],
+    O: ["Power Only"],
+  };
+
+  function trailerLabels(filters) {
+    if (filters.equipmentAll) return ["ALL"];
+    const codes = String(filters.equipment || "")
+      .split(/[,\s|+]+/)
+      .map((part) => part.trim().toUpperCase())
+      .filter(Boolean);
+    const labels = [];
+    for (const code of codes) {
+      for (const label of TS_TRAILER_LABELS[code] || []) {
+        if (!labels.includes(label)) labels.push(label);
+      }
+    }
+    if (!labels.length && Array.isArray(filters.truckerToolsEquipment)) {
+      for (const raw of filters.truckerToolsEquipment) {
+        const text = String(raw || "");
+        if (/box truck|straight/i.test(text)) labels.push("Box Truck");
+        else if (/reefer/i.test(text)) labels.push("Reefer");
+        else if (/flatbed/i.test(text)) labels.push("Flatbed");
+        else if (/step deck/i.test(text)) labels.push("Step Deck");
+        else if (/conestoga/i.test(text)) labels.push("Conestoga");
+        else if (/power only/i.test(text)) labels.push("Power Only");
+        else if (/container/i.test(text)) labels.push("Container");
+        else if (/van/i.test(text)) labels.push("Dry Van");
+      }
+    }
+    return labels;
+  }
+
+  function trailerControl() {
+    const named = [...document.querySelectorAll('[name="trailerTypes"], [data-name="trailerTypes"]')].find((el) => visible(el));
+    if (named) return named;
+    const labeled = [...document.querySelectorAll("label, span, div, p, legend")].find((el) => visible(el) && /^\s*trailer types?\s*$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+    if (labeled) {
+      const root = labeled.closest("label, div, section, form") || labeled.parentElement;
+      const control = root && [...root.querySelectorAll('[role="combobox"], button, [aria-haspopup]')].find((el) => visible(el));
+      if (control) return control;
+    }
+    return [...document.querySelectorAll('[role="combobox"], button')].find((el) => visible(el) && /trailer type/i.test(controlLabel(el))) || null;
+  }
+
+  function trailerText() {
+    const control = trailerControl();
+    return control ? controlLabel(control) : "";
+  }
+
+  function trailerOptionNodes() {
+    return suggestionNodes().filter((el) => /\((?:V|R|F|PO|SD|N|C|SB|CV|RGN|HS)\)|dry van|reefer|flatbed|power only|step deck|conestoga|container|box truck|cargo van|gooseneck|hot shot/i.test(el.innerText || el.textContent || ""));
+  }
+
+  function optionSelected(el) {
+    if (!el) return false;
+    if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-checked") === "true") return true;
+    if (el.querySelector('[aria-checked="true"], [data-selected="true"]')) return true;
+    return /M10 17L5 12L6\.41 10\.59L10 14\.17L17\.59 6\.58/.test(el.innerHTML || "");
+  }
+
+  function optionMatches(el, labels) {
+    const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+    return labels.some((label) => {
+      const wanted = label.toLowerCase();
+      if (wanted === "van" || wanted === "dry van") return /\bdry van\b|\(v\)\s*dry van|\bvan\b/.test(text) && !/cargo van/.test(text);
+      return text.includes(wanted);
+    });
+  }
+
+  async function openTrailerPicker() {
+    const control = trailerControl();
+    if (!control) return false;
+    if (trailerOptionNodes().length) return true;
+    pointerClick(control);
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (trailerOptionNodes().length) return true;
+      await sleep(150);
+    }
+    return trailerOptionNodes().length > 0;
+  }
+
+  async function closeTrailerPicker() {
+    if (!trailerOptionNodes().length) return;
+    const control = trailerControl();
+    if (control) pointerClick(control);
+    pressKey(document.body, "Escape");
+    await sleep(200);
+  }
+
+  function trailerStuck(labels) {
+    const text = trailerText().toLowerCase();
+    if (!labels.length) return true;
+    if (labels[0] === "ALL") return /\(\d+\)\s*trailer types|dry van|reefer|flatbed|box truck|power only/i.test(text);
+    if (/\(\d+\)\s*trailer types/i.test(text)) return true;
+    return labels.some((label) => text.includes(label.toLowerCase()) || (label === "Dry Van" && /\bvan\b/.test(text)));
+  }
+
+  async function pickTrailerTypes(filters) {
+    const labels = trailerLabels(filters || {});
+    if (!labels.length) return true;
+    if (!(await openTrailerPicker())) return false;
+    const options = trailerOptionNodes();
+    if (!options.length) return false;
+    if (labels[0] === "ALL") {
+      for (const option of options) {
+        if (!optionSelected(option)) {
+          pointerClick(option);
+          await sleep(80);
+        }
+      }
+    } else {
+      for (const option of options) {
+        const shouldSelect = optionMatches(option, labels);
+        if (shouldSelect !== optionSelected(option)) {
+          pointerClick(option);
+          await sleep(80);
+        }
+      }
+    }
+    const matched = trailerOptionNodes();
+    const selectedOk = labels[0] === "ALL"
+      ? matched.length > 0 && matched.every(optionSelected)
+      : matched.some((option) => optionMatches(option, labels) && optionSelected(option))
+        && matched.filter((option) => !optionMatches(option, labels)).every((option) => !optionSelected(option));
+    await closeTrailerPicker();
+    await sleep(200);
+    return selectedOk || trailerStuck(labels);
+  }
+
+  async function waitForSearchForm() {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      if (locationInput("origin") || trailerControl()) return true;
+      await sleep(200);
+    }
+    return Boolean(locationInput("origin") || trailerControl());
+  }
+
+  function mergeDomContacts(loads, domLoads) {
+    if (!loads.length || !domLoads.length) return loads;
+    return loads.map((load) => {
+      const match = domLoads.find((item) => item.sourceId && item.sourceId === load.sourceId)
+        || (() => {
+          const lane = domLoads.filter((item) => item.originCity === load.originCity && item.originState === load.originState && item.destCity === load.destCity && item.destState === load.destState);
+          return lane.length === 1 ? lane[0] : null;
+        })();
+      if (!match) return load;
+      return {
+        ...load,
+        broker: load.broker && load.broker !== "TruckSmarter posting" ? load.broker : (match.broker || load.broker),
+        brokerEmail: load.brokerEmail || match.brokerEmail || "",
+        brokerPhone: load.brokerPhone || match.brokerPhone || "",
+        brokerMc: load.brokerMc || match.brokerMc || "",
+        sourceUrl: /\/load\//i.test(load.sourceUrl || "") ? load.sourceUrl : (match.sourceUrl || load.sourceUrl),
+      };
+    });
+  }
+
   function capturedLoads() {
     const network = loadsFromBodies(lastBodies);
     const dom = loadsFromDom();
-    const loads = network.length ? network : (cachedLoads.length ? cachedLoads : dom);
+    const base = network.length ? network : (cachedLoads.length ? cachedLoads : dom);
+    const loads = mergeDomContacts(base, dom).map((load) => ({
+      ...load,
+      brokerEmail: load.brokerEmail || "",
+      brokerPhone: load.brokerPhone || "",
+    }));
     const urls = [...new Set(lastBodies.map((entry) => entry && entry.url).filter(Boolean))].slice(0, 6);
     lastCapture = {
       capturedVia: network.length ? "network" : loads.length ? "dom" : "none",
@@ -507,25 +1173,26 @@
 
   async function fillFilters(filters) {
     const notes = [];
-    if (!clickNamed("edit search") && !clickNamed("new search")) {
-      // search fields may already be visible
+    if (!locationInput("origin") && !trailerControl()) {
+      clickNamed("edit search") || clickNamed("new search");
     }
-    await sleep(400);
-    if (filters.origin && !(fillLabeled("origin", filters.origin) || fillLabeled("pickup", filters.origin) || fillLabeled("pickup location", filters.origin))) {
-      notes.push("Origin could not be filled on TruckSmarter.");
+    await waitForSearchForm();
+    if (filters.origin && !(await pickLocation("origin", filters.origin))) {
+      notes.push("Pickup city was not selected on TruckSmarter.");
     }
     if (filters.maxDeadhead && !(fillLabeled("dh-o", filters.maxDeadhead) || fillLabeled("origin radius", filters.maxDeadhead) || fillLabeled("pickup radius", filters.maxDeadhead) || fillLabeled("deadhead", filters.maxDeadhead))) {
       notes.push("DH-O stayed at the TruckSmarter default.");
     }
-    if (filters.destination && !(fillLabeled("destination", filters.destination) || fillLabeled("delivery", filters.destination))) {
-      notes.push("Destination could not be filled on TruckSmarter.");
+    if (filters.destination) {
+      if (!(await pickLocation("destination", filters.destination))) notes.push("Delivery city was not selected on TruckSmarter.");
+    } else {
+      await pickLocation("destination", "");
     }
     if (filters.destination && filters.destDeadhead && !(fillLabeled("dh-d", filters.destDeadhead) || fillLabeled("destination radius", filters.destDeadhead) || fillLabeled("delivery radius", filters.destDeadhead))) {
       notes.push("DH-D stayed at the TruckSmarter default.");
     }
-    const equipment = Array.isArray(filters.truckerToolsEquipment) ? filters.truckerToolsEquipment[0] : filters.equipment;
-    if (equipment && !filters.equipmentAll && !(fillLabeled("equipment type", equipment) || fillLabeled("equipment", equipment) || fillLabeled("trailer", equipment))) {
-      notes.push("Equipment Type stayed at the TruckSmarter default.");
+    if (!(await pickTrailerTypes(filters))) {
+      notes.push("Trailer Type was not selected on TruckSmarter.");
     }
     if (filters.maxWeightLbs && !(fillLabeled("max weight", filters.maxWeightLbs) || fillLabeled("weight", filters.maxWeightLbs))) {
       notes.push("Max Weight stayed at the TruckSmarter default.");
@@ -542,11 +1209,25 @@
 
   async function waitForLoads(previousCount) {
     const deadline = Date.now() + 12000;
+    let sawDomAt = 0;
+    let settledAt = 0;
+    let lastBodyCount = lastBodies.length;
+    let lastDomCount = 0;
     while (Date.now() < deadline) {
       const network = loadsFromBodies(lastBodies.slice(previousCount));
       const dom = loadsFromDom();
-      if (network.length || dom.length) return;
-      await sleep(400);
+      if (network.length || dom.length) {
+        if (dom.length && !sawDomAt) sawDomAt = Date.now();
+        if (!settledAt || lastBodies.length !== lastBodyCount || dom.length !== lastDomCount) {
+          lastBodyCount = lastBodies.length;
+          lastDomCount = dom.length;
+          settledAt = Date.now();
+        }
+        const quiet = Date.now() - settledAt >= 800;
+        const domReady = !dom.length || (sawDomAt && Date.now() - sawDomAt >= 800);
+        if (quiet && (network.length || (dom.length && domReady))) return;
+      }
+      await sleep(200);
     }
   }
 
@@ -568,8 +1249,16 @@
     cachedLoads = [];
     activeRequestId = String(filters.requestId || "");
     scoutArmed = true;
-    const searched = clickNamed("^\\s*search\\s*$") || clickNamed("search loads") || clickNamed("find loads");
-    if (!searched) notes.push("TruckSmarter Search was not found, so visible loads were read instead.");
+    const pickupReady = !filters.origin || locationStuck("origin", placeQuery(filters.origin).city, placeQuery(filters.origin).state);
+    const deliveryReady = !filters.destination || locationStuck("destination", placeQuery(filters.destination).city, placeQuery(filters.destination).state);
+    const trailerReady = trailerStuck(trailerLabels(filters || {}));
+    let searched = false;
+    if (pickupReady && deliveryReady && trailerReady) {
+      searched = clickSearch();
+      if (!searched) notes.push("TruckSmarter Search was not found, so visible loads were read instead.");
+    } else {
+      notes.push("TruckSmarter Search was skipped until Pickup, Delivery, and Trailer Type were selected.");
+    }
     await waitForLoads(0);
     const loads = capturedLoads();
     const note = captureNote(loads, notes.join(" "));

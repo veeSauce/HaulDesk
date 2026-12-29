@@ -74,6 +74,25 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
+function brokerEmailOf(row: Record<string, unknown>) {
+  const broker = record(row.broker);
+  const contact = record(row.contact);
+  const poster = record(row.poster);
+  const candidates = [
+    row.brokerEmail, row.contactEmail, row.contact_email, row.dispatchEmail, row.biddingEmail, row.email,
+    broker.email, broker.contactEmail, broker.contact_email, broker.dispatchEmail, broker.biddingEmail,
+    contact.email, contact.contactEmail, contact.contact_email, contact.dispatchEmail, contact.biddingEmail,
+    poster.email, poster.contactEmail,
+  ];
+  for (const value of candidates) {
+    const email = text(value, 120);
+    if (!/^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(email)) continue;
+    if (/@([a-z0-9-]+\.)*trucksmarter\.com$/i.test(email)) continue;
+    return email;
+  }
+  return undefined;
+}
+
 function place(cityValue: unknown, stateValue: unknown) {
   let city = text(cityValue, 60);
   let state = stateCode(stateValue);
@@ -185,8 +204,8 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
     postedRate,
     rateNote: text(row.rateNote, 80) || (postedRate ? "Posted" : "No rate posted"),
     broker: text(row.broker && typeof row.broker === "object" ? record(row.broker).name : row.broker, 120) || `${source} posting`,
-    brokerEmail: text(row.brokerEmail, 120) || undefined,
-    brokerPhone: text(row.brokerPhone, 40) || undefined,
+    brokerEmail: brokerEmailOf(row),
+    brokerPhone: text(row.brokerPhone, 40) || text(row.contactPhone, 40) || text(row.contact_phone, 40) || undefined,
     brokerMc: text(row.brokerMc, 20) || undefined,
     brokerDot: text(row.brokerDot, 20) || undefined,
     destDeadheadMiles: num(row.destDeadheadMiles),

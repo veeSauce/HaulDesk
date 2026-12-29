@@ -160,7 +160,11 @@ async function collectFromBoards(type, payload) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
       await focusTab(tab.id);
-      const result = await sendTab(tab.id, { type, payload: payload || {} });
+      let result = await sendTab(tab.id, { type, payload: payload || {} });
+      if (!result) {
+        await sleep(1200);
+        result = await sendTab(tab.id, { type, payload: payload || {} });
+      }
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
       break;

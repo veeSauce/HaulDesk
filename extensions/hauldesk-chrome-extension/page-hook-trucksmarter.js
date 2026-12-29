@@ -12,20 +12,39 @@
   }
 
   function authUrl(url) {
-    return /\/(login|logout|oauth|token|refresh|password|signin|signup|otp|auth)\b/i.test(String(url || ""));
+    return /\/(login|logout|oauth|token|password|signin|signup|otp|auth)\b/i.test(String(url || ""));
+  }
+
+  function loadPayloadUrl(url) {
+    return /\/loads\//i.test(String(url || ""));
+  }
+
+  function unwrapBody(body) {
+    let text = String(body || "").trim();
+    for (let i = 0; i < 3 && text.startsWith("\"") && text.endsWith("\""); i += 1) {
+      try {
+        const parsed = JSON.parse(text);
+        if (typeof parsed === "string") text = parsed.trim();
+        else break;
+      } catch {
+        break;
+      }
+    }
+    return text;
   }
 
   function publish(type, url, body) {
     if (!hostAllowed(url) || authUrl(url)) return;
-    if (typeof body !== "string" || !body || body.length > 4000000) return;
-    const search = /\/loads\/(search|refresh)/i.test(String(url || ""));
-    if (type === "TS_SEARCH_REQUEST" && !search) return;
-    if (type === "TS_SEARCH_BODY" && !search && body[0] !== "{" && body[0] !== "[") return;
+    const text = unwrapBody(body);
+    if (!text || text.length > 4000000) return;
+    const loadPayload = loadPayloadUrl(url);
+    if (type === "TS_SEARCH_REQUEST" && !loadPayload) return;
+    if (type === "TS_SEARCH_BODY" && !loadPayload && text[0] !== "{" && text[0] !== "[") return;
     window.postMessage({
       source: "hauldesk-ts-page",
-      type: search || type === "TS_SEARCH_REQUEST" ? type : "TS_API_BODY",
+      type: loadPayload || type === "TS_SEARCH_REQUEST" ? (type === "TS_SEARCH_REQUEST" ? type : "TS_SEARCH_BODY") : "TS_API_BODY",
       url: String(url || "").split("?")[0],
-      body,
+      body: text,
     }, window.location.origin);
   }
 
@@ -40,7 +59,7 @@
   const originalFetch = window.fetch;
   window.fetch = async function (...args) {
     const url = typeof args[0] === "string" ? args[0] : args[0] && args[0].url;
-    if (hostAllowed(url) && /\/loads\/(search|refresh)/i.test(String(url || ""))) {
+    if (hostAllowed(url) && loadPayloadUrl(url)) {
       requestBody(args[0], args[1]).then((body) => publish("TS_SEARCH_REQUEST", url, body)).catch(() => undefined);
     }
     const response = await originalFetch.apply(this, args);
