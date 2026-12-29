@@ -1,4 +1,6 @@
 (() => {
+  if (document.documentElement.dataset.hauldeskBridge === "1") return;
+  document.documentElement.dataset.hauldeskBridge = "1";
   const PAGE = "hauldesk-page";
   const BRIDGE = "hauldesk-bridge";
 

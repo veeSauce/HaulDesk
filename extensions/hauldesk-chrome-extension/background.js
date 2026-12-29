@@ -77,18 +77,41 @@ async function boardSnapshot() {
   };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function focusTab(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+  await chrome.tabs.update(tabId, { active: true });
+  await sleep(450);
+}
+
+async function restoreTab(tab) {
+  if (!tab || !tab.id) return;
+  try {
+    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
+    await chrome.tabs.update(tab.id, { active: true });
+  } catch {
+    // the original tab may have closed while the board search ran
+  }
+}
+
 async function collectFromBoards(type, payload) {
   const snapshot = await boardSnapshot();
   const loads = [];
   const notes = [];
   const wantTt = !payload || !Array.isArray(payload.boards) || payload.boards.includes("truckertools");
   const wantDat = !payload || !Array.isArray(payload.boards) || payload.boards.includes("dat");
+  const previousTab = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
 
   if (wantTt && snapshot.truckerToolsLive) {
     const tabs = await queryTabs(isTtUrl);
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
+      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
@@ -98,6 +121,7 @@ async function collectFromBoards(type, payload) {
     const tabs = await queryTabs(isTtUrl);
     let asked = false;
     for (const tab of tabs) {
+      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (!result) continue;
       asked = true;
@@ -115,6 +139,7 @@ async function collectFromBoards(type, payload) {
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
+      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
@@ -143,6 +168,7 @@ async function collectFromBoards(type, payload) {
     notes.push(snapshot.datNote);
   }
 
+  await restoreTab(previousTab);
   return { loads, notes, status: snapshot };
 }
 

@@ -83,6 +83,30 @@ function safeUrl(source: "DAT One" | "Trucker Tools", value: unknown) {
 
 const BLOCKED_KEYS = /password|passwd|token|authorization|cookie|secret|refresh/i;
 
+function normalizeTruckerToolsEquipment(value: string) {
+  const lower = value.toLowerCase();
+  if (!lower) return "Van";
+  if (/reefer|refrig/.test(lower)) return "Reefer";
+  if (/flat\s*bed|flatbed/.test(lower) && !/step/.test(lower)) return "Flatbed";
+  if (/box truck|straight truck|straight box/.test(lower)) return "Straight Box Truck";
+  if (/step\s*deck|stepdeck/.test(lower)) return "Step Deck";
+  if (/conestoga/.test(lower)) return "Conestoga";
+  if (/container/.test(lower)) return "Container";
+  if (/gooseneck|rgn/.test(lower)) return "Removable GooseNeck";
+  if (/hopper/.test(lower)) return "Hopper Bottom";
+  if (/hazmat/.test(lower)) return "Van Hazmat";
+  if (/power only/.test(lower)) return "Power Only";
+  if (/tanker/.test(lower)) return "Tanker Aluminum";
+  if (/van/.test(lower)) return "Van";
+  return value;
+}
+
+function normalizePickup(value: string) {
+  const iso = value.match(/(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  return value;
+}
+
 export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
@@ -107,7 +131,9 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
   };
   const equipment = source === "DAT One" && datEquipment[equipmentRaw.toUpperCase()]
     ? datEquipment[equipmentRaw.toUpperCase()]
-    : equipmentRaw || (source === "DAT One" ? "Van" : "Van");
+    : source === "Trucker Tools"
+      ? normalizeTruckerToolsEquipment(equipmentRaw)
+      : equipmentRaw || "Van";
   return {
     id: text(row.id, 120) || `${source === "DAT One" ? "dat" : "tt"}-${sourceId}`,
     source,
@@ -124,7 +150,7 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
     lengthFt: num(row.lengthFt),
     lengthLabel: text(row.lengthLabel, 40),
     commodity: text(row.commodity, 240),
-    pickupDate: text(row.pickupDate, 40),
+    pickupDate: normalizePickup(text(row.pickupDate, 40)),
     loadedMiles,
     loadedMilesBasis: text(row.loadedMilesBasis, 80) || (loadedMiles ? `posted by ${source}` : ""),
     postedRate,

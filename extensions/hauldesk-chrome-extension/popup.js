@@ -31,8 +31,8 @@ syncBtn.addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "SYNC_VISIBLE_LOADS" }, (response) => {
     syncBtn.disabled = false;
     const payload = response && response.payload ? response.payload : {};
-    const count = Array.isArray(payload.loads) ? payload.loads.length : 0;
-    const notes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean).join(" ") : "";
-    noteEl.textContent = payload.error || (count ? `Sent ${count} visible loads to HaulDesk.` : (notes || "No visible loads were found on an open board tab."));
+    const notes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean) : [];
+    const ttNote = notes.find((note) => String(note).startsWith("Trucker Tools:"));
+    noteEl.textContent = payload.error || ttNote || notes.join(" ") || "No visible loads were found on an open board tab.";
   });
 });

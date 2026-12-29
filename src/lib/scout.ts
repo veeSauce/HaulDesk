@@ -60,6 +60,7 @@ const memory = globalThis as unknown as {
   scoutMemo?: { key: string; at: number; result: ScoutResult };
   scoutInflight?: Promise<ScoutResult>;
   scoutInflightKey?: string;
+  scoutGeneration?: number;
 };
 
 function decodeHtml(value: string): string {
@@ -696,6 +697,8 @@ export async function scoutLoads(options: {
   }
   if (memory.scoutInflight && memory.scoutInflightKey === key && !options.refresh) return memory.scoutInflight;
 
+  const generation = (memory.scoutGeneration ?? 0) + 1;
+  memory.scoutGeneration = generation;
   const run = (async () => {
     const cached = await readCache().catch(() => null);
     if (
@@ -792,6 +795,10 @@ export async function scoutLoads(options: {
         return scoreLoad(load, options.targetRpm, options.maxDeadhead);
       })
       .sort((a, b) => b.qualityScore - a.qualityScore || (b.allInRpm ?? 0) - (a.allInRpm ?? 0));
+    const boardLoad = (load: { source?: string; seenOn?: string[]; alsoOn?: string[] }) => {
+      const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
+      return names.some((name) => name === "Trucker Tools" || name === "DAT One");
+    };
     const filtered = applyScoutSearchFilters(loads, {
       dateStart,
       dateEnd,
@@ -800,9 +807,19 @@ export async function scoutLoads(options: {
       lengthFt,
       searchBackHours,
       reference: new Date(),
-    }).filter((load) => loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap));
+    }).filter((load) => {
+      if (boardLoad(load) && (load.weightLbs == null || load.weightLbs <= 0)) {
+        return loadPassesEquipmentFilter({ ...load, weightLbs: null }, selectedEquipment, equipmentMode, { overallLbs: null, byClass: {} });
+      }
+      return loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap);
+    });
     const dated = destination
-      ? applyDestinationPreference(filtered, truck, destination, destDeadhead).loads
+      ? (() => {
+          const preferred = applyDestinationPreference(filtered, truck, destination, destDeadhead).loads;
+          const kept = new Set(preferred.map((load) => load.id));
+          const boardLoads = filtered.filter((load) => boardLoad(load) && !kept.has(load.id));
+          return [...preferred, ...boardLoads];
+        })()
       : filtered;
     const sources = [...fallback.statuses, coverageStatus].map((status) => {
       const matched = dated.filter((load) => {
@@ -824,7 +841,11 @@ export async function scoutLoads(options: {
         }))
       : sources;
     const rated = dated.filter((l) => l.postedRate);
-    const topPicks = rated.slice(0, 5);
+    const boardUnrated = dated.filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.seenOn?.includes("Trucker Tools") || l.alsoOn?.includes("Trucker Tools")));
+    const ranked = [...rated, ...boardUnrated];
+    const boardPicks = ranked.filter((load) => boardLoad(load));
+    const otherPicks = ranked.filter((load) => !boardLoad(load));
+    const topPicks = [...boardPicks, ...otherPicks].slice(0, 5);
     const result: ScoutResult = {
       fetchedAt: new Date().toISOString(),
       origin,
@@ -865,8 +886,10 @@ export async function scoutLoads(options: {
           : merged.duplicatesMerged,
       },
     };
-    await writeCache(result).catch(() => undefined);
-    memory.scoutMemo = { key, at: Date.now(), result };
+    if (generation === memory.scoutGeneration) {
+      await writeCache(result).catch(() => undefined);
+      memory.scoutMemo = { key, at: Date.now(), result };
+    }
     return result;
   })();
 

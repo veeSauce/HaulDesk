@@ -31,12 +31,26 @@ function closestYear(month: number, day: number, reference: Date): string | null
   return bestYear == null ? null : String(bestYear);
 }
 
+const MONTH_INDEX: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
 export function normalizePickupDate(value: string, reference?: string | Date): string | null {
   const raw = (value || "").trim();
   if (!raw || /^tbd$/i.test(raw) || /^n\/?a$/i.test(raw)) return null;
 
   const iso = raw.match(/(\d{4})-(\d{2})-(\d{2})/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+
+  const named = raw.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?/i);
+  if (named) {
+    const month = MONTH_INDEX[named[1].slice(0, 3).toLowerCase()];
+    const day = Number(named[2]);
+    const year = named[3] || closestYear(month, day, referenceDay(reference));
+    if (!year || utcDay(Number(year), month, day) == null) return null;
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
 
   const us = raw.match(/(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?/);
   if (!us) return null;

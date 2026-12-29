@@ -1,4 +1,6 @@
 (() => {
+  if (document.documentElement.dataset.hauldeskTtBoard === "1") return;
+  document.documentElement.dataset.hauldeskTtBoard = "1";
   const SOURCE = "Trucker Tools";
   const LOADS_URL = "https://bookaload.truckertools.com/loads";
   let lastBodies = [];
@@ -6,8 +8,14 @@
   let cachedLoads = [];
   let lastStatusKey = "";
 
+  let lastSearchRequest = null;
+
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-page") return;
+    if (event.data.type === "TT_SEARCH_REQUEST" && typeof event.data.body === "string") {
+      try { lastSearchRequest = JSON.parse(event.data.body); } catch { lastSearchRequest = null; }
+      return;
+    }
     if (event.data.type !== "TT_SEARCH_BODY" || typeof event.data.body !== "string") return;
     lastBodies.push(event.data.body);
     if (lastBodies.length > 8) lastBodies.shift();
@@ -279,7 +287,7 @@
     for (const { card, text } of cards) {
       const match = text.match(pattern);
       if (!match) continue;
-      if (!/^([A-Za-z .'-]+),\s*[A-Z]{2}\b/.test(text)) continue;
+      if (!/,\s*[A-Z]{2}\b/.test(text)) continue;
       const origin = placeParts(`${match[1]}, ${match[2]}`);
       const dest = placeParts(`${match[3]}, ${match[4]}`);
       if (!origin.city || !dest.city) continue;
@@ -329,72 +337,220 @@
     return loads.slice(0, 80);
   }
 
-  function setInput(input, value) {
-    if (!input) return false;
+  const TT_EQUIPMENT = {
+    V: "Van",
+    F: "Flatbed",
+    R: "Reefer",
+    S: "Van Insulated",
+    SB: "Straight Box Truck",
+    N: "Conestoga",
+    C: "Container",
+    D: "Step Deck",
+    K: "Removable Gooseneck",
+    B: "Hopper Bottom",
+    Z: "Van Hazmat",
+    O: "Power Only",
+    T: "Tanker Aluminum",
+  };
+
+  function setNativeValue(input, value) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-    input.focus();
     if (setter) setter.call(input, value);
     else input.value = value;
-    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: value, inputType: "insertText" }));
+  }
+
+  function setInput(input, value) {
+    if (!input) return false;
+    input.focus();
+    setNativeValue(input, value);
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: String(value), inputType: "insertText" }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    input.blur();
     return true;
+  }
+
+  function pressKey(input, key) {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
   }
 
   async function setPlaceMode(which) {
     const index = which === "origin" ? 0 : 1;
     const select = [...document.querySelectorAll(".MuiSelect-select")][index];
     if (!select) return false;
+    if (/^\s*address\s*$/i.test(select.innerText || select.textContent || "")) return true;
     select.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
     await sleep(400);
-    const option = [...document.querySelectorAll("[role=option], .MuiMenuItem-root")].find((el) => (el.innerText || "").trim() === "Address");
+    const option = [...document.querySelectorAll("[role=option], .MuiMenuItem-root")].find((el) => /^\s*address\s*$/i.test(el.innerText || el.textContent || ""));
     if (!option) return false;
     option.click();
+    await sleep(300);
     return true;
   }
 
-  function placeInputs() {
-    return [...document.querySelectorAll("input")].filter((el) => visible(el) && !el.disabled && el.type === "text" && el.getBoundingClientRect().width > 180 && !/MM\/DD/.test(el.placeholder || "") && !/equipment/i.test((el.parentElement && el.parentElement.innerText) || ""));
+  function placeInput(which) {
+    const inputs = [...document.querySelectorAll("input")].filter((el) => {
+      if (!visible(el) || el.disabled || el.getAttribute("role") !== "combobox") return false;
+      const label = `${(el.parentElement && el.parentElement.innerText) || ""} ${(el.closest("div") && el.closest("div").innerText) || ""}`;
+      return /enter address/i.test(label);
+    });
+    return which === "origin" ? inputs[0] : inputs[1];
+  }
+
+  function placeStuck(which, city, state) {
+    const input = placeInput(which);
+    const value = (input && input.value ? input.value : "").toLowerCase();
+    return Boolean(value && value.includes(city) && (!state || value.includes(state)));
+  }
+
+  async function typeText(input, value) {
+    window.focus();
+    input.focus();
+    input.click();
+    input.select();
+    document.execCommand("selectAll", false);
+    const inserted = document.execCommand("insertText", false, String(value));
+    if (!inserted || input.value !== String(value)) {
+      setNativeValue(input, "");
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "deleteContentBackward" }));
+      let typed = "";
+      for (const ch of String(value)) {
+        typed += ch;
+        setNativeValue(input, typed);
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true }));
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" }));
+        input.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
+        await sleep(20);
+      }
+    }
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function suggestionScore(text, city, state) {
+    const value = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const cityName = city.toLowerCase();
+    const stateCode = state.toLowerCase();
+    if (!value || /airport|street|avenue|road|hospital|institute|temple|pizza/.test(value)) return -1;
+    const stateHit = !stateCode || new RegExp(`\\b${stateCode}\\b`).test(value);
+    if (value.startsWith(cityName) && stateHit) return 2;
+    if (value.includes(cityName) && stateHit) return 1;
+    return -1;
   }
 
   async function fillPlace(which, value) {
     if (!value) return false;
     if (!(await setPlaceMode(which))) return false;
-    await sleep(500);
-    const inputs = placeInputs();
-    const input = which === "origin" ? inputs[0] : inputs[inputs.length - 1];
+    await sleep(400);
+    let input = placeInput(which);
     if (!input) return false;
-    setInput(input, String(value).split(",")[0] || value);
-    await sleep(1600);
-    const city = String(value).split(",")[0].trim().toLowerCase();
-    const state = (String(value).split(",")[1] || "").trim().toLowerCase();
-    const options = [...document.querySelectorAll("[role=option], .MuiAutocomplete-option")].filter((el) => visible(el));
-    const match = options.find((el) => {
-      const text = (el.innerText || "").toLowerCase();
-      return text.includes(city) && (!state || text.includes(state)) && !/airport|pizza|road|avenue|street/i.test(text);
-    }) || options.find((el) => (el.innerText || "").toLowerCase().includes(city));
-    if (!match) return false;
-    match.click();
-    return true;
+    const city = String(value).split(",")[0].trim();
+    const state = (String(value).split(",")[1] || "").trim().slice(0, 2);
+    const root = input.closest(".MuiAutocomplete-root") || input.parentElement;
+    const clear = root && root.querySelector('button[aria-label="Clear"]');
+    if (clear) {
+      clear.click();
+      await sleep(250);
+      input = placeInput(which) || input;
+    }
+    await typeText(input, state ? `${city}, ${state}` : city);
+    const deadline = Date.now() + 5000;
+    let match = null;
+    while (Date.now() < deadline && !match) {
+      const options = [...document.querySelectorAll("[role=option], .MuiAutocomplete-option")].filter((el) => visible(el));
+      const ranked = options
+        .map((el) => ({ el, score: suggestionScore(el.innerText || el.textContent || "", city, state) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score);
+      match = ranked[0] ? ranked[0].el : null;
+      if (!match) await sleep(250);
+    }
+    if (match) {
+      match.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+      match.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+      match.click();
+    } else {
+      pressKey(input, "ArrowDown");
+      await sleep(250);
+      pressKey(input, "Enter");
+    }
+    await sleep(500);
+    if (!placeStuck(which, city.toLowerCase(), state.toLowerCase())) {
+      input = placeInput(which) || input;
+      pressKey(input, "ArrowDown");
+      await sleep(250);
+      pressKey(input, "Enter");
+      await sleep(400);
+    }
+    return placeStuck(which, city.toLowerCase(), state.toLowerCase());
   }
 
   function setNumberField(label, value) {
     const input = [...document.querySelectorAll("input")].find((el) => visible(el) && !el.disabled && new RegExp(label, "i").test((el.closest("div") && el.closest("div").innerText) || ""));
-    return setInput(input, value);
+    if (!input || value == null || value === "") return false;
+    const ok = setInput(input, String(value));
+    input.dispatchEvent(new Event("blur", { bubbles: true }));
+    return ok;
+  }
+
+  function equipmentInput() {
+    return [...document.querySelectorAll("input")].find((el) => visible(el) && !el.disabled && /equipment type/i.test((el.parentElement && el.parentElement.innerText) || (el.closest("div") && el.closest("div").innerText) || ""));
+  }
+
+  async function clearEquipment() {
+    const icons = [...document.querySelectorAll(".MuiAutocomplete-tag .MuiChip-deleteIcon, .MuiChip-deleteIcon")];
+    for (const icon of icons) {
+      icon.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      icon.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      await sleep(120);
+    }
+    const input = equipmentInput();
+    if (!input) return;
+    input.focus();
+    setNativeValue(input, "");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "deleteContentBackward" }));
   }
 
   async function chooseEquipment(label) {
-    const input = [...document.querySelectorAll("input")].find((el) => visible(el) && !el.disabled && /equipment/i.test((el.parentElement && el.parentElement.innerText) || ""));
+    const input = equipmentInput();
     if (!input) return false;
+    input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     input.click();
+    input.focus();
     setInput(input, label);
     await sleep(700);
-    const options = [...document.querySelectorAll("[role=option], .MuiAutocomplete-option")];
-    const match = options.find((el) => (el.innerText || "").trim().toLowerCase() === String(label).toLowerCase())
-      || options.find((el) => (el.innerText || "").toLowerCase().includes(String(label).toLowerCase()));
+    const wanted = String(label).toLowerCase();
+    const options = [...document.querySelectorAll("[role=option], .MuiAutocomplete-option")].filter((el) => visible(el));
+    const match = options.find((el) => (el.innerText || "").trim().toLowerCase() === wanted)
+      || options.find((el) => (el.innerText || "").trim().toLowerCase().startsWith(wanted));
     if (!match) return false;
     match.click();
-    return true;
+    await sleep(250);
+    return /equipment type/i.test(document.body.innerText || "") && new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(document.body.innerText || "");
+  }
+
+  function equipmentLabels(filters) {
+    if (filters.equipmentAll) return [];
+    const labels = Array.isArray(filters.truckerToolsEquipment) ? filters.truckerToolsEquipment.filter(Boolean) : [];
+    if (labels.length) return labels;
+    return String(filters.equipment || "").split(",").map((code) => TT_EQUIPMENT[code.trim().toUpperCase()] || "").filter(Boolean);
+  }
+
+  function searchCheck() {
+    const payload = lastSearchRequest && typeof lastSearchRequest === "object" ? lastSearchRequest : null;
+    if (!payload) return null;
+    const origin = payload.origin && payload.origin.geolocation ? payload.origin.geolocation : {};
+    const destination = payload.destination && payload.destination.geolocation ? payload.destination.geolocation : {};
+    const dates = payload.pickupDateTime || {};
+    return {
+      originSet: Number.isFinite(Number(origin.latitude)) && Number(origin.latitude) !== 0 && Number.isFinite(Number(origin.longitude)) && Number(origin.longitude) !== 0,
+      destinationSet: Number.isFinite(Number(destination.latitude)) && Number(destination.latitude) !== 0 && Number.isFinite(Number(destination.longitude)) && Number(destination.longitude) !== 0,
+      originRadius: origin.searchRadius ?? null,
+      destinationRadius: destination.searchRadius ?? null,
+      dateStart: dates.from || "",
+      dateEnd: dates.to || "",
+      truckTypes: Array.isArray(payload.truckTypes) ? payload.truckTypes : [],
+      weight: payload.weight ?? null,
+      length: payload.length ?? null,
+    };
   }
 
   function clickNamed(label) {
@@ -412,15 +568,13 @@
     input.focus();
     await sleep(500);
     const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const clickDay = (iso) => {
+    const clickDay = async (iso) => {
       const [year, month, day] = iso.split("-").map(Number);
       const label = `${months[month - 1]} ${year}`;
-      const opened = [...document.querySelectorAll("div, span, p")].some((el) => months.some((name) => ((el.innerText || "").trim()).startsWith(`${name} `)));
-      if (!opened) return false;
       for (let step = 0; step < 14; step += 1) {
         const heading = [...document.querySelectorAll("div, span, p")].map((el) => (el.innerText || "").trim()).find((text) => text === label);
         if (heading) break;
-        const current = [...document.querySelectorAll("div, span, p")].map((el) => (el.innerText || "").trim()).find((text) => months.some((name) => text.startsWith(`${name} `)));
+        const current = [...document.querySelectorAll("div, span, p")].map((el) => (el.innerText || "").trim()).find((text) => months.some((name) => text === `${name} ${text.slice(-4)}` || text.startsWith(`${name} `)));
         const currentIndex = current ? months.findIndex((name) => current.startsWith(name)) + Number(current.slice(-4)) * 12 : 0;
         const targetIndex = month - 1 + year * 12;
         const buttons = [...document.querySelectorAll("button")];
@@ -429,32 +583,49 @@
         if (targetIndex > currentIndex && next) next.click();
         else if (targetIndex < currentIndex && prev) prev.click();
         else break;
+        await sleep(200);
       }
-      const dayButton = [...document.querySelectorAll("button")].find((el) => (el.innerText || "").trim() === String(day) && !el.disabled && visible(el));
+      const dayButton = [...document.querySelectorAll("button.MuiPickersDay-root")].find((el) => (el.innerText || "").trim() === String(day) && !el.disabled && visible(el));
       if (!dayButton) return false;
       dayButton.click();
+      await sleep(200);
       return true;
     };
-    const startOk = clickDay(start || end);
-    const endOk = clickDay(end || start);
+    const startOk = await clickDay(start || end);
+    const endOk = await clickDay(end || start);
     const ok = [...document.querySelectorAll("button")].find((el) => /^\s*ok\s*$/i.test(el.innerText || ""));
     if (ok) ok.click();
     return Boolean(startOk && endOk);
   }
 
   function capturedLoads() {
-    const fromNetwork = loadsFromBodies(lastBodies);
-    if (fromNetwork.length) return fromNetwork;
+    if (lastBodies.length) return loadsFromBodies([lastBodies[lastBodies.length - 1]]);
     if (cachedLoads.length) return cachedLoads;
     return loadsFromDom();
   }
 
+  function filterMismatch(filters, check) {
+    if (!check) return "Trucker Tools search request was not captured.";
+    const misses = [];
+    if (filters.origin && !check.originSet) misses.push("origin");
+    if (filters.destination && !check.destinationSet) misses.push("destination");
+    if (filters.origin && filters.maxDeadhead && Number(check.originRadius) !== Number(filters.maxDeadhead)) misses.push("DH-O");
+    if (filters.destination && filters.destDeadhead && Number(check.destinationRadius) !== Number(filters.destDeadhead)) misses.push("DH-D");
+    if (filters.dateStart && check.dateStart !== filters.dateStart) misses.push("start date");
+    if (filters.dateEnd && check.dateEnd !== filters.dateEnd) misses.push("end date");
+    if (filters.maxWeightLbs && Number(check.weight) !== Number(filters.maxWeightLbs)) misses.push("weight");
+    if (filters.lengthFt && Number(check.length) !== Number(filters.lengthFt)) misses.push("length");
+    const labels = equipmentLabels(filters);
+    if (labels.length && (!check.truckTypes || !check.truckTypes.length)) misses.push("equipment");
+    if (filters.equipmentAll && check.truckTypes && check.truckTypes.length) misses.push("equipment");
+    return misses.length ? `Trucker Tools search did not apply ${misses.join(", ")}.` : "";
+  }
+
   async function waitForLoads(previousCount) {
     const started = Date.now();
-    const deadline = started + 10000;
+    const deadline = started + 15000;
     while (Date.now() < deadline) {
       if (lastBodies.length > previousCount) return;
-      if (Date.now() - started > 1800 && loadsFromDom().length) return;
       await sleep(400);
     }
     await sleep(600);
@@ -469,6 +640,7 @@
           : "Trucker Tools is open, but this tab is not signed in, so no loads were pulled.",
       };
     }
+    window.focus();
     if (!/\/loads/i.test(location.pathname)) {
       location.assign(LOADS_URL);
       await sleep(2500);
@@ -478,56 +650,53 @@
       await sleep(800);
     }
     const notes = [];
-    const filterDeadline = Date.now() + 25000;
-    const filtersOpen = () => Date.now() < filterDeadline;
-    if (filtersOpen() && !(await fillPlace("origin", filters.origin))) notes.push("Origin could not be filled on Trucker Tools.");
-    await sleep(700);
-    if (filters.destination && filtersOpen()) {
+    if (filters.origin && !(await fillPlace("origin", filters.origin))) notes.push("Origin could not be filled on Trucker Tools.");
+    await sleep(400);
+    if (filters.destination) {
       if (!(await fillPlace("destination", filters.destination))) notes.push("Destination could not be filled on Trucker Tools.");
-      await sleep(700);
+      await sleep(400);
     }
-    if ((filters.dateStart || filters.dateEnd) && filtersOpen()) {
+    if (filters.dateStart || filters.dateEnd) {
       const dated = await setDateRange(filters.dateStart || filters.dateEnd, filters.dateEnd || filters.dateStart);
       if (!dated) notes.push("Trucker Tools date range stayed at the board default.");
-      await sleep(700);
+      await sleep(400);
     }
-    const labels = Array.isArray(filters.truckerToolsEquipment) ? filters.truckerToolsEquipment : [];
-    if (!filters.equipmentAll && labels.length && filtersOpen()) {
+    const labels = equipmentLabels(filters);
+    await clearEquipment();
+    if (labels.length) {
       for (const label of labels) {
-        if (!filtersOpen()) break;
         if (!(await chooseEquipment(label))) notes.push(`Trucker Tools equipment ${label} was not selected.`);
-        await sleep(400);
+        await sleep(300);
       }
     }
-    if (filtersOpen()) {
-      clickNamed("show advanced search");
-      await sleep(800);
-      if (filters.origin && filters.maxDeadhead) setNumberField("origin search radius", String(filters.maxDeadhead));
-      await sleep(500);
-      if (filters.destination && filters.destDeadhead) setNumberField("destination search radius", String(filters.destDeadhead));
-      await sleep(500);
-      if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
-      await sleep(500);
-      if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
-      await sleep(700);
-      if (labels.some((label) => /hazmat/i.test(label))) {
-        const input = [...document.querySelectorAll("input")].find((el) => visible(el) && el.type === "checkbox" && /hazmat/i.test(el.value || (el.parentElement && el.parentElement.innerText) || ""));
-        if (input && !input.checked) input.click();
-        await sleep(400);
-      }
-    } else {
-      notes.push("Trucker Tools filter entry stopped early so the current search could still be read.");
+    clickNamed("show advanced search");
+    await sleep(600);
+    if (filters.origin && filters.maxDeadhead) setNumberField("origin search radius", String(filters.maxDeadhead));
+    if (filters.destination && filters.destDeadhead) setNumberField("destination search radius", String(filters.destDeadhead));
+    if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
+    if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
+    await sleep(300);
+    if (labels.some((label) => /hazmat/i.test(label))) {
+      const input = [...document.querySelectorAll("input")].find((el) => visible(el) && el.type === "checkbox" && /hazmat/i.test(el.value || (el.parentElement && el.parentElement.innerText) || ""));
+      if (input && !input.checked) input.click();
     }
-    const previousCount = lastBodies.length;
+    lastSearchRequest = null;
+    lastBodies = [];
+    cachedLoads = [];
+    const previousCount = 0;
     const searched = clickNamed("^\\s*search\\s*$");
     if (!searched) notes.push("Trucker Tools Search was not found.");
     await waitForLoads(previousCount);
     const loads = capturedLoads();
+    const check = searchCheck();
+    const mismatch = filterMismatch(filters, check);
+    if (mismatch) notes.push(mismatch);
     return {
       loads,
+      searchCheck: check,
       note: loads.length
-        ? `Trucker Tools returned ${loads.length} load${loads.length === 1 ? "" : "s"} from the signed-in tab.${notes.length ? ` ${notes.join(" ")}` : ""}`
-        : `Trucker Tools search finished with no parsed loads.${notes.length ? ` ${notes.join(" ")}` : " The search response and the visible load list were both empty."}`,
+        ? `Trucker Tools: ${loads.length} live load${loads.length === 1 ? "" : "s"} synced.${notes.length ? ` ${notes.join(" ")}` : ""}`
+        : `Trucker Tools: 0 live loads synced.${notes.length ? ` ${notes.join(" ")}` : " The search response and the visible load list were both empty."}`,
     };
   }
 
@@ -543,7 +712,7 @@
     const loads = capturedLoads();
     return {
       loads,
-      note: loads.length ? `Synced ${loads.length} visible Trucker Tools loads.` : "Trucker Tools is signed in, but no visible loads were found to sync.",
+      note: loads.length ? `Trucker Tools: ${loads.length} live load${loads.length === 1 ? "" : "s"} synced.` : "Trucker Tools: 0 live loads synced. No visible loads were found.",
     };
   }
 
@@ -559,6 +728,9 @@
     }
     if (message.type === "SYNC_VISIBLE_LOADS") {
       sendResponse(visibleLoads());
+    }
+    if (message.type === "GET_LAST_SEARCH") {
+      sendResponse({ searchCheck: searchCheck() });
     }
   });
 

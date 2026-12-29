@@ -1,4 +1,6 @@
 (() => {
+  if (document.documentElement.dataset.hauldeskDatBoard === "1") return;
+  document.documentElement.dataset.hauldeskDatBoard = "1";
   const SOURCE = "DAT One";
   let lastBodies = [];
 

@@ -1,5 +1,5 @@
 import { formatLoadSize } from "@/lib/cargo";
-import { filterLoadsByDateRange } from "@/lib/pickup";
+import { normalizePickupDate, pickupInRange } from "@/lib/pickup";
 import type { LoadRecord } from "@/lib/types";
 
 export type LoadTypeFilter = "both" | "full" | "partial";
@@ -66,8 +66,14 @@ export function formatUsDate(iso: string): string {
 }
 
 export function applyScoutSearchFilters(loads: LoadRecord[], filters: ScoutSearchFilters): LoadRecord[] {
-  return filterLoadsByDateRange(loads, filters.dateStart, filters.dateEnd, filters.reference).filter((load) => {
-    if (filters.maxDeadhead && load.deadheadMiles != null && load.deadheadMiles > filters.maxDeadhead) return false;
+  return loads.filter((load) => {
+    const boardLoad = load.source === "Trucker Tools" || load.source === "DAT One" || load.seenOn?.includes("Trucker Tools") || load.alsoOn?.includes("Trucker Tools") || load.seenOn?.includes("DAT One") || load.alsoOn?.includes("DAT One");
+    if (filters.dateStart || filters.dateEnd) {
+      const parsed = normalizePickupDate(load.pickupDate, filters.reference ?? new Date());
+      if (!parsed) return boardLoad;
+      if (!pickupInRange(load.pickupDate, filters.dateStart, filters.dateEnd, filters.reference)) return false;
+    }
+    if (!boardLoad && filters.maxDeadhead && load.deadheadMiles != null && load.deadheadMiles > filters.maxDeadhead) return false;
     const kind = loadSizeKind(load.loadSize);
     if (filters.loadType === "full" && kind === "partial") return false;
     if (filters.loadType === "partial" && kind === "full") return false;

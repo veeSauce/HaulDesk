@@ -228,6 +228,7 @@ export function AppShell() {
   const [datPassword, setDatPassword] = useState("");
   const [datCode, setDatCode] = useState("");
   const [datToast, setDatToast] = useState("");
+  const [extensionSyncNote, setExtensionSyncNote] = useState("");
   const [ttOpen, setTtOpen] = useState(false);
   const [ttSync, setTtSync] = useState<DatSyncStatus | null>(null);
   const [ttEmail, setTtEmail] = useState("");
@@ -286,7 +287,9 @@ export function AppShell() {
     }
   }, []);
 
+  const scoutRequestRef = useRef(0);
   const loadScout = useCallback(async (refresh: boolean, queryDat = false) => {
+    const requestId = ++scoutRequestRef.current;
     setScouting(true);
     setError("");
     try {
@@ -315,12 +318,14 @@ export function AppShell() {
       const res = await fetch(`/api/scout?${params}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Scout failed");
+      if (requestId !== scoutRequestRef.current) return;
       setScout(data);
       await loadDatConnector();
     } catch (err) {
+      if (requestId !== scoutRequestRef.current) return;
       setError(err instanceof Error ? err.message : "Scout failed");
     } finally {
-      setScouting(false);
+      if (requestId === scoutRequestRef.current) setScouting(false);
     }
   }, [origin, preferredDest, equipment, equipmentMode, weightCap, targetRpm, maxDeadhead, destDeadhead, dateStart, dateEnd, loadType, lengthFt, includeDeadhead, searchBackHours, loadDatConnector]);
 
@@ -521,7 +526,7 @@ export function AppShell() {
       destination: preferredDest,
       equipment,
       equipmentMode,
-      maxWeightLbs: weightCap.overallLbs,
+      maxWeightLbs: parseMaxWeightLbs(weightLbs),
       pickupDate: dateStart,
       dateStart,
       dateEnd,
@@ -551,9 +556,16 @@ export function AppShell() {
             boards.includes("dat") ? "DAT One" : "",
             boards.includes("truckertools") ? "Trucker Tools" : "",
           ].filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools");
-          await syncExtensionLoads(Array.isArray(result.loads) ? result.loads : [], sources);
+          const synced = Array.isArray(result.loads) ? result.loads : [];
           const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
+          const ttCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
+          const blocked = notes.some((note) => /login wall|not signed in|did not answer|no trucker tools tab/i.test(note));
+          if (!(blocked && synced.length === 0)) await syncExtensionLoads(synced, sources);
+          const ttNote = notes.find((note) => /trucker tools/i.test(note))
+            || (boards.includes("truckertools") ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
+          setExtensionSyncNote(ttNote || notes.join(" "));
           if (result.error) setDatToast(result.error);
+          else if (ttNote) setDatToast(ttNote);
           else if (notes.length) setDatToast(notes.join(" "));
         } else {
           await syncExtensionLoads([], ["DAT One", "Trucker Tools"]);
@@ -594,7 +606,7 @@ export function AppShell() {
       }
     }
     await loadScout(true, true);
-  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
+  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -750,7 +762,16 @@ export function AppShell() {
       if (event.data.type === "HAULDESK_BOARD_STATUS") applyStatus(event.data.payload || {});
       if (event.data.type === "HAULDESK_EXTENSION_LOADS" && event.data.payload?.reason === "sync") {
         const loads = Array.isArray(event.data.payload.loads) ? event.data.payload.loads : [];
-        syncExtensionLoads(loads)
+        const ttCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
+        const syncNotes = Array.isArray(event.data.payload.notes) ? event.data.payload.notes.filter(Boolean) : [];
+        const sources = [
+          loads.some((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "DAT One") || syncNotes.some((note: string) => String(note).startsWith("DAT One")) ? "DAT One" : "",
+          loads.some((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools") || syncNotes.some((note: string) => String(note).startsWith("Trucker Tools")) ? "Trucker Tools" : "",
+        ].filter((item): item is "DAT One" | "Trucker Tools" => item === "DAT One" || item === "Trucker Tools");
+        setExtensionSyncNote(syncNotes.find((note: string) => /trucker tools/i.test(String(note))) || `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced`);
+        const blocked = syncNotes.some((note: string) => /login wall|not signed in|did not answer/i.test(String(note)));
+        if (blocked && loads.length === 0) return;
+        syncExtensionLoads(loads, sources.length ? sources : undefined)
           .then(() => loadScout(true, true))
           .catch((err) => setError(err instanceof Error ? err.message : "Could not merge synced loads."));
       }
@@ -802,8 +823,8 @@ export function AppShell() {
   }, [chat, agentBusy, agentOpen]);
 
   const destinationView = useMemo(
-    () => applyDestinationPreference(
-      applyScoutSearchFilters(scout?.loads ?? [], {
+    () => {
+      const filtered = applyScoutSearchFilters(scout?.loads ?? [], {
         dateStart,
         dateEnd,
         maxDeadhead: Number(maxDeadhead) || 0,
@@ -811,11 +832,20 @@ export function AppShell() {
         lengthFt: lengthFt ? Number(lengthFt) : null,
         searchBackHours: Number(searchBackHours) || 24,
         reference: scout?.fetchedAt,
-      }),
-      scout?.truck ?? null,
-      preferredDest,
-      Number(destDeadhead) || null,
-    ),
+      });
+      const preferred = applyDestinationPreference(
+        filtered,
+        scout?.truck ?? null,
+        preferredDest,
+        Number(destDeadhead) || null,
+      );
+      const kept = new Set(preferred.loads.map((load) => load.id));
+      const boardLoads = filtered.filter((load) => {
+        const names = [load.source, ...(load.seenOn ?? []), ...(load.alsoOn ?? [])];
+        return !kept.has(load.id) && names.some((name) => name === "Trucker Tools" || name === "DAT One");
+      });
+      return { ...preferred, loads: [...preferred.loads, ...boardLoads] };
+    },
     [scout, preferredDest, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, searchBackHours],
   );
 
@@ -823,7 +853,10 @@ export function AppShell() {
     const rows = destinationView.loads;
     return rows.filter((load) => {
       if (filterOrigin && !`${load.originCity} ${load.originState}`.toLowerCase().includes(filterOrigin.toLowerCase())) return false;
-      if (!loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)) return false;
+      const boardLoad = load.source === "Trucker Tools" || load.source === "DAT One" || load.seenOn?.includes("Trucker Tools") || load.alsoOn?.includes("Trucker Tools");
+      if (boardLoad && (load.weightLbs == null || load.weightLbs <= 0)) {
+        if (!loadPassesEquipmentFilter({ ...load, weightLbs: null }, equipmentCodes, equipmentMode, { overallLbs: null, byClass: {} })) return false;
+      } else if (!loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)) return false;
       if (filterEquip !== "all" && load.equipmentClass !== filterEquip && load.equipmentGroup !== filterEquip) return false;
       if (filterRpm && (load.allInRpm ?? 0) < Number(filterRpm)) return false;
       if (filterDh && (load.deadheadMiles ?? 9999) > Number(filterDh)) return false;
@@ -836,7 +869,7 @@ export function AppShell() {
   }, [destinationView.loads, filterOrigin, filterEquip, filterRpm, filterDh, filterSource, equipmentCodes, equipmentMode, weightCap]);
 
   const topPicks = ((preferredDest.trim() && !destinationView.error) || dateStart || dateEnd
-    ? loads.filter((l) => l.postedRate)
+    ? [...loads.filter((l) => l.postedRate), ...loads.filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One" || l.seenOn?.includes("Trucker Tools") || l.alsoOn?.includes("Trucker Tools")))]
     : scout?.topPicks?.length
       ? applyScoutSearchFilters(scout.topPicks, {
           dateStart,
@@ -847,8 +880,11 @@ export function AppShell() {
           searchBackHours: Number(searchBackHours) || 24,
           reference: scout.fetchedAt,
         })
-      : (scout?.loads ?? []).filter((l) => l.postedRate)
-  ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap)).slice(0, 5);
+      : [...(scout?.loads ?? []).filter((l) => l.postedRate), ...(scout?.loads ?? []).filter((l) => !l.postedRate && (l.source === "Trucker Tools" || l.source === "DAT One"))]
+  ).filter((load) => loadPassesEquipmentFilter(load, equipmentCodes, equipmentMode, weightCap) || ((load.source === "Trucker Tools" || load.source === "DAT One") && (load.weightLbs == null || load.weightLbs <= 0)));
+  const boardTopPicks = topPicks.filter((load) => load.source === "Trucker Tools" || load.source === "DAT One" || load.seenOn?.includes("Trucker Tools") || load.alsoOn?.includes("Trucker Tools") || load.seenOn?.includes("DAT One") || load.alsoOn?.includes("DAT One"));
+  const otherTopPicks = topPicks.filter((load) => !boardTopPicks.includes(load));
+  const visibleTopPicks = [...boardTopPicks, ...otherTopPicks].slice(0, 5);
   const datScoutBadge = scout?.sources.find((source) => source.id === "dat")?.badge;
   const datPill = datHeaderState(datConnector, datScoutBadge, datSync);
   const driver = fleet.find((d) => d.id === selectedDriver) ?? fleet[0];
@@ -1292,6 +1328,7 @@ export function AppShell() {
                     Showing loads with pickup from {dateStart ? formatUsDate(dateStart) : "any"} to {dateEnd ? formatUsDate(dateEnd) : "any"}.
                   </p>
                 ) : null}
+                {extensionSyncNote ? <p className="small" role="status" style={{ margin: 0 }}>{extensionSyncNote}</p> : null}
                 <div className="kpis">
                   <div className="kpi"><b>{scout?.summary.total ?? "—"}</b><span>Loads in view cache</span></div>
                   <div className="kpi"><b>{scout?.summary.liveLoads ?? "—"}</b><span>Live public loads</span></div>
@@ -1344,7 +1381,7 @@ export function AppShell() {
               <section className="panel stack">
                 <h3 style={{ margin: 0 }}>AI-scored top picks</h3>
                 <div className="picks">
-                  {topPicks.map((load, index) => (
+                  {visibleTopPicks.map((load, index) => (
                     <div className="pick" key={load.id}>
                       <span className="pick-rank">#{index + 1}</span>
                       <div className="pick-main">
@@ -1376,7 +1413,7 @@ export function AppShell() {
                       </div>
                     </div>
                   ))}
-                  {!topPicks.length ? <p className="muted">Scout live loads to score top picks.</p> : null}
+                  {!visibleTopPicks.length ? <p className="muted">Scout live loads to score top picks.</p> : null}
                 </div>
               </section>
 
