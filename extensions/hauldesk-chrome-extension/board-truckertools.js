@@ -477,7 +477,6 @@
   }
 
   async function typeText(input, value) {
-    window.focus();
     input.focus();
     input.click();
     input.select();
@@ -766,7 +765,6 @@
       pushLoads([], String(filters.requestId || ""), "none", "scout", note);
       return { loads: [], note };
     }
-    window.focus();
     if (!/\/loads/i.test(location.pathname)) {
       location.assign(LOADS_URL);
       await sleep(2500);

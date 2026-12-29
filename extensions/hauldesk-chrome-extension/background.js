@@ -100,23 +100,6 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function focusTab(tabId) {
-  const tab = await chrome.tabs.get(tabId);
-  if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
-  await chrome.tabs.update(tabId, { active: true });
-  await sleep(450);
-}
-
-async function restoreTab(tab) {
-  if (!tab || !tab.id) return;
-  try {
-    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
-    await chrome.tabs.update(tab.id, { active: true });
-  } catch {
-    // the original tab may have closed while the board search ran
-  }
-}
-
 async function collectFromBoards(type, payload) {
   const snapshot = await boardSnapshot();
   const loads = [];
@@ -124,14 +107,12 @@ async function collectFromBoards(type, payload) {
   const wantTt = !payload || !Array.isArray(payload.boards) || payload.boards.includes("truckertools");
   const wantTs = !payload || !Array.isArray(payload.boards) || payload.boards.includes("trucksmarter");
   const wantDat = !payload || !Array.isArray(payload.boards) || payload.boards.includes("dat");
-  const previousTab = (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
 
   if (wantTt && snapshot.truckerToolsLive) {
     const tabs = await queryTabs(isTtUrl);
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
-      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
@@ -141,7 +122,6 @@ async function collectFromBoards(type, payload) {
     const tabs = await queryTabs(isTtUrl);
     let asked = false;
     for (const tab of tabs) {
-      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (!result) continue;
       asked = true;
@@ -159,7 +139,6 @@ async function collectFromBoards(type, payload) {
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
-      await focusTab(tab.id);
       let result = await sendTab(tab.id, { type, payload: payload || {} });
       if (!result) {
         await sleep(1200);
@@ -173,7 +152,6 @@ async function collectFromBoards(type, payload) {
     const tabs = await queryTabs(isTsUrl);
     let asked = false;
     for (const tab of tabs) {
-      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (!result) continue;
       asked = true;
@@ -191,7 +169,6 @@ async function collectFromBoards(type, payload) {
     for (const tab of tabs) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
-      await focusTab(tab.id);
       const result = await sendTab(tab.id, { type, payload: payload || {} });
       if (result && Array.isArray(result.loads)) loads.push(...result.loads);
       if (result && result.note) notes.push(result.note);
@@ -220,33 +197,18 @@ async function collectFromBoards(type, payload) {
     notes.push(snapshot.datNote);
   }
 
-  await restoreTab(previousTab);
   return { loads, notes, status: snapshot };
 }
 
 const STORE_KEY = "hauldeskLatestLoads";
 
-async function focusHauldesk() {
-  const tabs = await queryTabs(isHauldeskUrl);
-  const tab = tabs.find((item) => item.active) || tabs[0];
-  if (!tab || !tab.id) return null;
-  try {
-    if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
-    await chrome.tabs.update(tab.id, { active: true });
-  } catch {
-    // the HaulDesk tab may have closed while the board search ran
-  }
-  return tab;
-}
-
-async function deliverToHauldesk(payload, focus) {
+async function deliverToHauldesk(payload) {
   const stamped = { ...(payload || {}), pushedAt: Date.now() };
   await chrome.storage.local.set({ [STORE_KEY]: stamped }).catch(() => undefined);
   const tabs = await queryTabs(isHauldeskUrl);
   for (const tab of tabs) {
     await sendTab(tab.id, { type: "HAULDESK_EXTENSION_LOADS", payload: stamped });
   }
-  if (focus) await focusHauldesk();
   return { tabs: tabs.length, payload: stamped };
 }
 
@@ -263,7 +225,7 @@ async function pushBoardLoads(message) {
     board: message.board || "truckertools",
     meta: message.meta || {},
   };
-  return deliverToHauldesk(payload, message.focus !== false);
+  return deliverToHauldesk(payload);
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -305,7 +267,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         reason: "scout",
         requestId,
         status: result.status,
-      }, true);
+      });
       sendResponse({
         type: "HAULDESK_EXTENSION_LOADS",
         payload: delivered.payload,
@@ -317,7 +279,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         reason: "scout",
         requestId,
         error: error instanceof Error ? error.message : "Scout failed",
-      }, true);
+      });
       sendResponse({
         type: "HAULDESK_EXTENSION_LOADS",
         payload: delivered.payload,
@@ -333,7 +295,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         notes: result.notes,
         reason: "sync",
         status: result.status,
-      }, true);
+      });
       sendResponse({ type: "HAULDESK_EXTENSION_LOADS", payload: delivered.payload });
     }).catch((error) => {
       sendResponse({

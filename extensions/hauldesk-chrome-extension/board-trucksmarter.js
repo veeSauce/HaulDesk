@@ -649,7 +649,9 @@
       const dateMatch = text.match(/\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,\s*\d{4})?|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b\d{4}-\d{2}-\d{2}\b/i);
       const equipmentMatch = text.match(/\b(Van|Cargo Van|Flatbed|Reefer|Straight Box Truck|Conestoga|Container|Step Deck|Power Only|Tanker|Hotshot)\b/i);
       const brokerMatch = text.match(/\b(?:broker|company)\s*[:\-]\s*([^|\n]{2,60}?)(?=\s+(?:MC\b|DOT\b|Open load\b)|$)/i);
-      const brokerName = brokerMatch ? brokerMatch[1].replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/ig, "").replace(/\s+/g, " ").trim() : "";
+      const brokerName = brokerMatch
+        ? brokerMatch[1].replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/ig, "").replace(/\s+/g, " ").trim()
+        : brokerNameFromCard(card);
       const mailto = mailtoFrom(card);
       const tel = telFrom(card);
       const loadLink = [...card.querySelectorAll("a[href]")].map((link) => link.href).find((href) => /\/load\//i.test(href)) || "";
@@ -694,6 +696,28 @@
       if (existing) mergeLoadContacts(existing, detail);
     }
     return loads.slice(0, 80);
+  }
+
+  function brokerNameFromCard(card) {
+    if (!card) return "";
+    const row = card.matches("tr") ? card : card.closest("tr");
+    if (row) {
+      const table = row.closest("table");
+      const headers = table ? [...table.querySelectorAll("th")].map((th) => (th.innerText || th.textContent || "").replace(/\s+/g, " ").trim()) : [];
+      const brokerIndex = headers.findIndex((header) => /^broker$/i.test(header));
+      const cell = brokerIndex >= 0 ? row.children[brokerIndex] : [...row.children].find((item) => item.querySelector("img[alt]"));
+      const logo = cell && cell.querySelector("img[alt]");
+      const alt = logo ? String(logo.getAttribute("alt") || "").replace(/\s+/g, " ").trim() : "";
+      if (alt && !/^(logo|icon|avatar|profile|trucksmarter)$/i.test(alt)) return alt;
+      const cellText = cell ? (cell.innerText || "").replace(/\s+/g, " ").trim() : "";
+      if (cellText) return cellText;
+    }
+    const brokerCell = [...card.querySelectorAll("td, [role='cell'], [class*='broker'], [class*='Broker']")]
+      .find((cell) => /broker/i.test(`${cell.getAttribute("data-label") || ""} ${cell.className || ""}`) && cell.querySelector("img[alt]"));
+    const logo = (brokerCell || card).querySelector("img[alt]");
+    const alt = logo ? String(logo.getAttribute("alt") || "").replace(/\s+/g, " ").trim() : "";
+    if (alt && !/^(logo|icon|avatar|profile|trucksmarter)$/i.test(alt)) return alt;
+    return "";
   }
 
   function mailtoFrom(root) {
@@ -784,9 +808,10 @@
     const button = [...document.querySelectorAll("button, [role=button]")].find((el) => {
       if (!visible(el)) return false;
       const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
-      return /^(search|search loads|find loads)$/i.test(text);
+      const label = `${text} ${el.getAttribute("aria-label") || ""}`.trim();
+      return /^(search|search loads|find loads|refresh)$/i.test(text) || /^refresh$/i.test(label);
     });
-    if (!button) return clickNamed("search loads") || clickNamed("find loads");
+    if (!button) return clickNamed("refresh") || clickNamed("search loads") || clickNamed("find loads");
     pointerClick(button);
     return true;
   }
@@ -809,7 +834,6 @@
   }
 
   async function typeInto(input, value) {
-    window.focus();
     input.focus();
     pointerClick(input);
     setNativeValue(input, "");
@@ -950,62 +974,65 @@
     return locationStuck(which, query.city, query.state);
   }
 
-  const TS_TRAILER_LABELS = {
-    V: ["Dry Van", "Van"],
-    F: ["Flatbed"],
-    R: ["Reefer"],
-    S: ["Dry Van", "Cargo Van"],
-    SB: ["Box Truck", "Straight Truck"],
-    N: ["Conestoga"],
-    C: ["Container", "Intermodal"],
-    D: ["Step Deck"],
-    K: ["Gooseneck"],
-    O: ["Power Only"],
-    T: ["Tanker"],
-  };
+  const TS_TRAILER_OPTIONS = [
+    "(V) Dry Van",
+    "(R) Reefer",
+    "(F) Flatbed",
+    "(PO) Power Only",
+    "(SD) Step Deck",
+    "(N) Conestoga",
+    "(C) Container",
+    "(SB) Box Truck",
+    "(CV) Cargo Van",
+    "(RGN) Gooseneck",
+  ];
 
-  const TRAILER_ALIASES = {
-    "dry van": ["dry van", "van"],
-    van: ["dry van", "van"],
-    reefer: ["reefer"],
-    flatbed: ["flatbed"],
-    "power only": ["power only"],
-    "step deck": ["step deck"],
-    conestoga: ["conestoga"],
-    container: ["container", "intermodal"],
-    intermodal: ["container", "intermodal"],
-    "box truck": ["box truck", "straight truck", "straight box truck"],
-    "straight truck": ["box truck", "straight truck", "straight box truck"],
-    "straight box truck": ["box truck", "straight truck", "straight box truck"],
-    "cargo van": ["cargo van"],
-    gooseneck: ["gooseneck"],
-    "hot shot": ["hot shot"],
-    tanker: ["tanker"],
+  const TS_TRAILER_LABELS = {
+    V: ["(V) Dry Van"],
+    F: ["(F) Flatbed"],
+    R: ["(R) Reefer"],
+    S: ["(V) Dry Van", "(CV) Cargo Van"],
+    SB: ["(SB) Box Truck"],
+    N: ["(N) Conestoga"],
+    C: ["(C) Container"],
+    D: ["(SD) Step Deck"],
+    SD: ["(SD) Step Deck"],
+    K: ["(RGN) Gooseneck"],
+    RGN: ["(RGN) Gooseneck"],
+    CV: ["(CV) Cargo Van"],
+    O: ["(PO) Power Only"],
+    PO: ["(PO) Power Only"],
   };
 
   function trailerLabels(filters) {
     if (filters.equipmentAll) return ["ALL"];
-    const codes = String(filters.equipment || "")
+    const rawEquipment = String(filters.equipment || "");
+    const codes = rawEquipment
       .split(/[,\s|+]+/)
       .map((part) => part.trim().toUpperCase())
       .filter(Boolean);
     const labels = [];
+    if (/power only/i.test(rawEquipment) && !labels.includes("(PO) Power Only")) labels.push("(PO) Power Only");
     for (const code of codes) {
       for (const label of TS_TRAILER_LABELS[code] || []) {
         if (!labels.includes(label)) labels.push(label);
       }
+      const named = TS_TRAILER_OPTIONS.find((label) => label.toUpperCase() === code || label.replace(/^\([^)]+\)\s*/, "").toUpperCase() === code);
+      if (named && !labels.includes(named)) labels.push(named);
     }
     if (!labels.length && Array.isArray(filters.truckerToolsEquipment)) {
       for (const raw of filters.truckerToolsEquipment) {
         const text = String(raw || "");
-        if (/box truck|straight/i.test(text)) labels.push("Box Truck");
-        else if (/reefer/i.test(text)) labels.push("Reefer");
-        else if (/flatbed/i.test(text)) labels.push("Flatbed");
-        else if (/step deck/i.test(text)) labels.push("Step Deck");
-        else if (/conestoga/i.test(text)) labels.push("Conestoga");
-        else if (/power only/i.test(text)) labels.push("Power Only");
-        else if (/container/i.test(text)) labels.push("Container");
-        else if (/van/i.test(text)) labels.push("Dry Van");
+        if (/box truck|straight/i.test(text)) labels.push("(SB) Box Truck");
+        else if (/reefer/i.test(text)) labels.push("(R) Reefer");
+        else if (/flatbed/i.test(text)) labels.push("(F) Flatbed");
+        else if (/step deck/i.test(text)) labels.push("(SD) Step Deck");
+        else if (/conestoga/i.test(text)) labels.push("(N) Conestoga");
+        else if (/power only/i.test(text)) labels.push("(PO) Power Only");
+        else if (/container/i.test(text)) labels.push("(C) Container");
+        else if (/cargo van/i.test(text)) labels.push("(CV) Cargo Van");
+        else if (/gooseneck/i.test(text)) labels.push("(RGN) Gooseneck");
+        else if (/van/i.test(text)) labels.push("(V) Dry Van");
       }
     }
     return labels;
@@ -1014,7 +1041,7 @@
   function trailerControl() {
     const named = [...document.querySelectorAll('[name="trailerTypes"], [data-name="trailerTypes"]')].find((el) => visible(el));
     if (named) return named;
-    const labeled = [...document.querySelectorAll("label, span, div, p, legend")].find((el) => visible(el) && /^\s*trailer types?\s*$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+    const labeled = [...document.querySelectorAll("label, span, div, p, legend")].find((el) => visible(el) && /^\s*trailer types?\s*\*?\s*$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
     if (labeled) {
       const root = labeled.closest("label, div, section, form") || labeled.parentElement;
       const control = root && [...root.querySelectorAll('[role="combobox"], button, [aria-haspopup]')].find((el) => visible(el));
@@ -1023,160 +1050,140 @@
     return [...document.querySelectorAll('[role="combobox"], button')].find((el) => visible(el) && /trailer type/i.test(controlLabel(el))) || null;
   }
 
+  function trailerFieldRoot() {
+    const control = trailerControl();
+    if (!control) return null;
+    let node = control.parentElement;
+    while (node && node !== document.body) {
+      const text = (node.innerText || node.textContent || "").replace(/\s+/g, " ");
+      if (/trailer type/i.test(text) && !/pickup date/i.test(text)) return node;
+      node = node.parentElement;
+    }
+    return control.closest("label") || control.parentElement;
+  }
+
   function trailerText() {
     const control = trailerControl();
     if (!control) return "";
-    return (control.innerText || control.textContent || "").replace(/\s+/g, " ").trim();
-  }
-
-  function optionLabel(el) {
-    return (el && (el.innerText || el.textContent) || "").replace(/\s+/g, " ").trim();
-  }
-
-  function canonicalTrailerLabel(value) {
-    return String(value || "")
+    return (control.innerText || control.textContent || "")
       .replace(/\s+/g, " ")
-      .trim()
-      .replace(/^\([^)]+\)\s*/, "")
-      .replace(/\s*\([^)]+\)$/, "")
-      .toLowerCase();
+      .replace(/\s*[×x]\s*$/i, "")
+      .trim();
   }
 
-  function trailerAliases(label) {
-    const wanted = canonicalTrailerLabel(label);
-    return TRAILER_ALIASES[wanted] || [wanted];
+  function trailerSelectionCount(text) {
+    const value = String(text || trailerText()).replace(/\s+/g, " ").trim();
+    if (!value || /select an option/i.test(value)) return 0;
+    const many = value.match(/^\((\d+)\)\s*trailer types$/i);
+    if (many) return Number(many[1]);
+    if (TS_TRAILER_OPTIONS.includes(value)) return 1;
+    return value ? 1 : 0;
   }
 
-  function isAllTrailerOption(el) {
-    return /^(all|any|any trailer|all trailers|all trailer types)$/i.test(canonicalTrailerLabel(optionLabel(el)));
-  }
-
-  function isTrailerOptionText(text) {
-    const label = canonicalTrailerLabel(text);
-    return isAllTrailerOption({ innerText: label, textContent: label })
-      || /^(dry van|van|reefer|flatbed|power only|step deck|conestoga|container|intermodal|box truck|straight truck|straight box truck|cargo van|gooseneck|hot shot|tanker|ltl|other)$/i.test(label);
-  }
-
-  function trailerPopoverRoot() {
-    return [...document.querySelectorAll('[role="listbox"], [class*="DallasSelectPopover"], [class*="popover"], [class*="Popover"]')]
-      .find((el) => visible(el) && [...el.querySelectorAll('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]')]
-        .some((option) => visible(option) && isTrailerOptionText(optionLabel(option)))) || null;
-  }
-
-  function isTrailerControlNode(el) {
-    const control = trailerControl();
-    return Boolean(el && control && (el === control || control.contains(el) || el.contains(control)));
-  }
-
-  function trailerOptionNodes() {
-    const candidates = [...document.querySelectorAll('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]')]
-      .filter((el) => visible(el) && !isTrailerControlNode(el) && isTrailerOptionText(optionLabel(el)));
-    const roots = candidates.filter((el) => !candidates.some((other) => other !== el && other.contains(el)));
-    if (roots.length) return roots;
-    const root = trailerPopoverRoot();
-    if (!root) return [];
-    return [...root.querySelectorAll("button, label, li, div")]
-      .filter((el) => visible(el) && !isTrailerControlNode(el) && isTrailerOptionText(optionLabel(el)))
-      .filter((el, _index, list) => !list.some((other) => other !== el && other.contains(el) && isTrailerOptionText(optionLabel(other))));
-  }
-
-  function findTrailerOption(canonical) {
-    return trailerOptionNodes().find((el) => canonicalTrailerLabel(optionLabel(el)) === canonical) || null;
-  }
-
-  function optionSelected(el) {
-    if (!el) return false;
-    const row = el.closest('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]') || el;
-    const input = row.matches('input[type="checkbox"], input[type="radio"]')
-      ? row
-      : row.querySelector('input[type="checkbox"], input[type="radio"]');
-    if (input) return Boolean(input.checked);
-    const html = row.innerHTML || "";
-    if (/M10 17L5 12L6\.41 10\.59L10 14\.17L17\.59 6\.58/.test(html)) return true;
-    if (/M19 5V19H5V5H19/.test(html)) return false;
-    const flagged = [row, ...row.querySelectorAll("[aria-checked], [aria-selected], [aria-pressed], [data-state], [data-selected]")];
-    for (const node of flagged) {
-      const checked = node.getAttribute("aria-checked") || node.getAttribute("aria-selected") || node.getAttribute("aria-pressed") || node.getAttribute("data-selected");
-      const state = node.getAttribute("data-state");
-      if (checked === "true" || state === "checked") return true;
-      if (checked === "false" || state === "unchecked") return false;
-    }
-    if (row.querySelector('svg[data-checked="true"], [data-selected="true"]')) return true;
-    return /\b(selected|checked)\b/i.test(String(row.className || ""));
-  }
-
-  function optionMatches(el, labels) {
-    if (isAllTrailerOption(el)) return false;
-    const got = canonicalTrailerLabel(optionLabel(el));
-    return labels.some((label) => trailerAliases(label).includes(got));
-  }
-
-  function trailerClickTarget(el) {
-    const row = el.closest('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]') || el;
-    return row.querySelector('input[type="checkbox"], input[type="radio"]') || row;
-  }
-
-  async function setTrailerCanonical(canonical, want) {
-    let option = findTrailerOption(canonical);
-    if (!option) return false;
-    if (optionSelected(option) === want) return true;
-    pointerClick(trailerClickTarget(option));
-    await sleep(180);
-    option = findTrailerOption(canonical);
-    if (option && optionSelected(option) === want) return true;
-    if (option && optionSelected(option) !== want) {
-      pointerClick(trailerClickTarget(option));
-      await sleep(180);
-      option = findTrailerOption(canonical);
-    }
-    return Boolean(option && optionSelected(option) === want);
-  }
-
-  async function openTrailerPicker() {
-    const control = trailerControl();
-    if (!control) return false;
-    if (trailerOptionNodes().length) return true;
-    pointerClick(control);
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      if (trailerOptionNodes().length) return true;
-      await sleep(150);
-    }
-    return trailerOptionNodes().length > 0;
-  }
-
-  async function closeTrailerPicker() {
-    const apply = [...document.querySelectorAll("button, [role=button]")].find((el) => {
-      if (!visible(el)) return false;
-      if (!/^(apply|done|save)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim())) return false;
-      return Boolean(el.closest('[role="listbox"], [class*="Popover"], [class*="popover"], [class*="DallasSelect"]'));
-    });
-    if (apply) {
-      pointerClick(apply);
-      await sleep(200);
-      return;
-    }
-    if (!trailerOptionNodes().length) return;
-    const control = trailerControl();
-    if (control) pointerClick(control);
-    await sleep(200);
-  }
-
-  function trailerStuck(labels) {
+  function trailerDisplayMatches(labels) {
     const text = trailerText();
     if (!labels.length) return true;
     if (!text || /select an option/i.test(text)) return false;
-    if (labels[0] === "ALL") {
-      const standardSeen = lastTrailerReport.seen.filter((label) => !isAllTrailerOption({ innerText: label, textContent: label }));
-      return lastTrailerReport.selected.length > 0
-        && (standardSeen.length === 0 || lastTrailerReport.selected.length >= standardSeen.length);
+    if (labels[0] === "ALL") return trailerSelectionCount(text) >= TS_TRAILER_OPTIONS.length || /^\(10\)\s*trailer types$/i.test(text);
+    if (labels.length === 1) return text === labels[0];
+    return new RegExp(`^\\(${labels.length}\\)\\s*trailer types$`, "i").test(text);
+  }
+
+  function trailerLabelNode(label) {
+    const spans = [...document.querySelectorAll('span[class*="DallasText_root"], span')];
+    return spans.find((el) => visible(el) && (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim() === label && !trailerControl()?.contains(el)) || null;
+  }
+
+  function trailerOptionRow(span) {
+    if (!span) return null;
+    return span.closest('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"]')
+      || span.parentElement?.parentElement
+      || span.parentElement
+      || span;
+  }
+
+  function visibleTrailerLabels() {
+    return TS_TRAILER_OPTIONS.filter((label) => Boolean(trailerLabelNode(label)));
+  }
+
+  function trailerClearButton() {
+    const root = trailerFieldRoot();
+    if (!root) return null;
+    return [...root.querySelectorAll('button, [role="button"]')].find((el) => {
+      if (!visible(el)) return false;
+      const label = `${el.getAttribute("aria-label") || ""} ${(el.innerText || el.textContent || "")}`.replace(/\s+/g, " ").trim();
+      return /clear value/i.test(label) || /^[×x]$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim());
+    }) || null;
+  }
+
+  async function clearTrailerSelection() {
+    if (trailerSelectionCount() === 0) return true;
+    const button = trailerClearButton();
+    if (!button) return false;
+    pointerClick(button);
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (trailerSelectionCount() === 0) return true;
+      await sleep(100);
     }
-    if (/\(\d+\)\s*trailer types/i.test(text)) {
-      return lastTrailerReport.selected.length > 0
-        && lastTrailerReport.selected.every((label) => optionMatches({ innerText: label, textContent: label }, labels));
+    return trailerSelectionCount() === 0;
+  }
+
+  async function openTrailerPicker() {
+    if (visibleTrailerLabels().length) return true;
+    const control = trailerControl();
+    if (!control) return false;
+    pointerClick(control);
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (visibleTrailerLabels().length) return true;
+      await sleep(150);
     }
-    const got = canonicalTrailerLabel(text);
-    return labels.some((label) => trailerAliases(label).includes(got));
+    return visibleTrailerLabels().length > 0;
+  }
+
+  async function closeTrailerPicker() {
+    if (!visibleTrailerLabels().length) return;
+    const header = [...document.querySelectorAll("label, span, div, p, legend")].find((el) => visible(el) && /^\s*trailer types?\s*\*?\s*$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
+    if (header) pointerClick(header);
+    else pressKey(document.body, "Escape");
+    await sleep(200);
+    if (visibleTrailerLabels().length) {
+      pressKey(document.body, "Escape");
+      await sleep(150);
+    }
+  }
+
+  function trailerAdvanced(beforeText, beforeCount, label) {
+    const text = trailerText();
+    const count = trailerSelectionCount(text);
+    if (count > beforeCount) return true;
+    if (beforeCount === 0 && (text === label || count === 1)) return true;
+    return text !== beforeText && count > 0;
+  }
+
+  async function selectTrailerLabel(label) {
+    if (!(await openTrailerPicker())) return false;
+    const beforeText = trailerText();
+    const beforeCount = trailerSelectionCount(beforeText);
+    const span = trailerLabelNode(label);
+    if (!span) return false;
+    const row = trailerOptionRow(span);
+    pointerClick(row);
+    await sleep(180);
+    if (trailerAdvanced(beforeText, beforeCount, label)) return true;
+    const icon = row && (row.querySelector("svg") || row.querySelector('[class*="checkbox"], [class*="Checkbox"], [class*="addOnEnd"]'));
+    if (icon) pointerClick(icon);
+    await sleep(180);
+    return trailerAdvanced(beforeText, beforeCount, label);
+  }
+
+  function trailerStuck(labels) {
+    if (!labels.length) return true;
+    if (trailerDisplayMatches(labels)) return true;
+    if (labels[0] === "ALL") return lastTrailerReport.selected.length >= TS_TRAILER_OPTIONS.length;
+    return lastTrailerReport.selected.length === labels.length
+      && labels.every((label) => lastTrailerReport.selected.includes(label));
   }
 
   function trailerNote() {
@@ -1189,59 +1196,43 @@
     const labels = trailerLabels(filters || {});
     lastTrailerReport = { seen: [], selected: [], wanted: labels.slice() };
     if (!labels.length) return true;
-    if (!(await openTrailerPicker())) return false;
-    let options = trailerOptionNodes();
-    if (!options.length) return false;
-    lastTrailerReport.seen = options.map(optionLabel);
-    const initiallySelected = options.filter(optionSelected).map((el) => canonicalTrailerLabel(optionLabel(el)));
-
-    if (labels[0] === "ALL") {
-      const allOption = options.find(isAllTrailerOption);
-      if (allOption) {
-        await setTrailerCanonical(canonicalTrailerLabel(optionLabel(allOption)), true);
-      } else {
-        for (const option of options) {
-          await setTrailerCanonical(canonicalTrailerLabel(optionLabel(option)), true);
-        }
-      }
-    } else {
-      const matching = options.filter((option) => optionMatches(option, labels));
-      if (!matching.length) {
-        lastTrailerReport.selected = options.filter(optionSelected).map(optionLabel);
-        await closeTrailerPicker();
-        return initiallySelected.length > 0;
-      }
-      for (const option of options) {
-        const canonical = canonicalTrailerLabel(optionLabel(option));
-        const current = findTrailerOption(canonical) || option;
-        const selected = optionSelected(current);
-        const want = optionMatches(current, labels);
-        if (want && !selected) await setTrailerCanonical(canonical, true);
-        else if (!want && selected) await setTrailerCanonical(canonical, false);
-      }
+    if (labels.length === 1 && labels[0] !== "ALL" && trailerText() === labels[0]) {
+      lastTrailerReport.seen = [labels[0]];
+      lastTrailerReport.selected = [labels[0]];
+      return true;
     }
 
-    options = trailerOptionNodes();
-    let selected = options.filter(optionSelected);
-    if (!selected.length) {
-      const primary = labels[0] === "ALL"
-        ? options.find((el) => !isAllTrailerOption(el))
-        : options.find((el) => optionMatches(el, labels));
-      if (primary) await setTrailerCanonical(canonicalTrailerLabel(optionLabel(primary)), true);
-      else {
-        for (const canonical of initiallySelected) await setTrailerCanonical(canonical, true);
-      }
-      options = trailerOptionNodes();
-      selected = options.filter(optionSelected);
+    const cleared = await clearTrailerSelection();
+    if (!cleared && trailerSelectionCount() > 0 && labels.length === 1 && trailerText() === labels[0]) {
+      lastTrailerReport.selected = [labels[0]];
+      return true;
     }
-    lastTrailerReport.selected = selected.map(optionLabel);
-    const selectedOk = labels[0] === "ALL"
-      ? selected.length > 0 && (options.some(isAllTrailerOption) ? selected.some(isAllTrailerOption) || selected.length === options.length : selected.length === options.filter((el) => !isAllTrailerOption(el)).length)
-      : selected.some((option) => optionMatches(option, labels))
-        && selected.every((option) => optionMatches(option, labels));
+    if (!(await openTrailerPicker())) {
+      lastTrailerReport.selected = trailerText() && !/select an option/i.test(trailerText()) ? [trailerText()] : [];
+      return trailerDisplayMatches(labels) || trailerSelectionCount() > 0;
+    }
+    lastTrailerReport.seen = visibleTrailerLabels();
+    const wanted = labels[0] === "ALL" ? (lastTrailerReport.seen.length ? lastTrailerReport.seen : TS_TRAILER_OPTIONS.slice()) : labels;
+    for (const label of wanted) {
+      await selectTrailerLabel(label);
+    }
+    if (trailerSelectionCount() === 0) {
+      const primary = labels[0] === "ALL" ? TS_TRAILER_OPTIONS[0] : labels[0];
+      await selectTrailerLabel(primary);
+    }
+    const text = trailerText();
+    lastTrailerReport.selected = labels[0] === "ALL" && trailerSelectionCount(text) >= wanted.length
+      ? wanted.slice()
+      : labels.length === 1 && text === labels[0]
+        ? [labels[0]]
+        : trailerSelectionCount(text) === labels.length
+          ? labels.slice()
+          : text && !/select an option/i.test(text) ? [text] : [];
+    const ok = trailerDisplayMatches(labels) || (trailerSelectionCount() > 0 && labels[0] !== "ALL" && labels.length === 1 && text === labels[0]);
     await closeTrailerPicker();
-    await sleep(200);
-    return selectedOk && selected.length > 0;
+    await sleep(150);
+    if (trailerSelectionCount() === 0) return false;
+    return ok || trailerDisplayMatches(labels);
   }
 
   async function waitForSearchForm() {
@@ -1395,7 +1386,6 @@
       pushLoads([], String(filters.requestId || ""), "none", "scout", note);
       return { loads: [], note };
     }
-    window.focus();
     if (!/\/loadboard/i.test(location.pathname)) {
       location.assign(BOARD_URL);
       await sleep(2500);
