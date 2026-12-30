@@ -1,6 +1,7 @@
 (() => {
-  const VERSION = "1.0.13";
-  if (window.__hauldeskPlace && window.__hauldeskPlace.version === VERSION) return;
+  const VERSION = "1.0.14";
+  const REVISION = "radius-draft-trailer-box";
+  if (window.__hauldeskPlace && window.__hauldeskPlace.version === VERSION && window.__hauldeskPlace.revision === REVISION) return;
 
   const STATE_NAMES = {
     AL: "alabama", AK: "alaska", AZ: "arizona", AR: "arkansas", CA: "california", CO: "colorado",
@@ -56,15 +57,35 @@
       bubbles: true,
       cancelable: true,
       button: 0,
-      buttons: type === "mousedown" ? 1 : 0,
+      buttons: type === "mousedown" || type === "pointerdown" ? 1 : 0,
       key: extra && extra.key,
+      value: el && "value" in el ? el.value : undefined,
       preventDefault() {},
       stopPropagation() {},
       persist() {},
-      nativeEvent: { target: el, button: 0 },
+      nativeEvent: { target: el, button: 0, buttons: type === "mousedown" || type === "pointerdown" ? 1 : 0 },
       isDefaultPrevented() { return false; },
       isPropagationStopped() { return false; },
     };
+  }
+
+  function leftClick(el) {
+    if (!el) return false;
+    const down = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 };
+    const up = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0 };
+    el.dispatchEvent(new PointerEvent("pointerdown", down));
+    el.dispatchEvent(new MouseEvent("mousedown", down));
+    el.dispatchEvent(new PointerEvent("pointerup", up));
+    el.dispatchEvent(new MouseEvent("mouseup", up));
+    el.dispatchEvent(new MouseEvent("click", up));
+    return true;
+  }
+
+  function reactClick(el) {
+    if (!el) return false;
+    const mouse = callReact(el, "onMouseDown");
+    const click = callReact(el, "onClick");
+    return mouse || click;
   }
 
   function callReact(el, name, extra) {
@@ -486,5 +507,502 @@
     return closeTsEditor();
   }
 
-  window.__hauldeskPlace = { version: VERSION, fill, close };
+  function clickTtControl(el) {
+    if (!el) return false;
+    if (reactClick(el)) return true;
+    return leftClick(el);
+  }
+
+  function ttButton(match) {
+    return [...document.querySelectorAll("button, a, [role=button]")].find((el) => shown(el) && match(textOf(el))) || null;
+  }
+
+  function ttLabelText(input) {
+    if (!input) return "";
+    const labelled = input.id ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`) : null;
+    const form = input.closest(".MuiFormControl-root, .MuiTextField-root, label, div");
+    return [labelled && textOf(labelled), input.getAttribute("aria-label"), input.getAttribute("placeholder"), form && textOf(form).slice(0, 80)]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  function ttRadiusInput(which) {
+    const wanted = which === "origin" ? /origin search radius|dh-?o|origin (deadhead|radius)/i : /destination search radius|dh-?d|dest(?:ination)? (deadhead|radius)/i;
+    const inputs = [...document.querySelectorAll("input")].filter((el) => shown(el) && !el.disabled);
+    return inputs.find((el) => wanted.test(ttLabelText(el))) || null;
+  }
+
+  function ttRadiusSummary() {
+    const bits = [];
+    for (const el of document.querySelectorAll("input, select, [role=combobox], [role=listbox], button")) {
+      if (!shown(el)) continue;
+      const label = el.tagName === "INPUT" || el.tagName === "SELECT"
+        ? `${ttLabelText(el)}=${el.value || ""}`.replace(/\s+/g, " ").trim()
+        : textOf(el);
+      if (!/radius|deadhead|dh-?o|dh-?d|advanced search|mile/i.test(label)) continue;
+      const item = label.slice(0, 70);
+      if (item && !bits.includes(item)) bits.push(item);
+      if (bits.length >= 8) break;
+    }
+    const options = [...document.querySelectorAll("[role=option], .MuiMenuItem-root, option")]
+      .filter((el) => shown(el))
+      .map((el) => textOf(el))
+      .filter((text) => /^\d+\s*(mi|miles)?$/i.test(text))
+      .slice(0, 8);
+    if (options.length) bits.push(`options: ${options.join(", ")}`);
+    return bits.join("; ") || "none";
+  }
+
+  function radiusTiers(root) {
+    const scope = root || document;
+    const nodes = [...scope.querySelectorAll("[role=option], .MuiMenuItem-root, option, button, [role=button]")];
+    const tiers = [];
+    for (const el of nodes) {
+      if (!shown(el)) continue;
+      const text = textOf(el);
+      const match = text.match(/^(\d+)\s*(mi|miles)?$/i);
+      if (!match) continue;
+      const miles = Number(match[1]);
+      if (!Number.isFinite(miles) || miles <= 0 || miles > 999) continue;
+      if (!tiers.some((item) => item.miles === miles)) tiers.push({ miles, el, text });
+    }
+    return tiers.sort((a, b) => a.miles - b.miles);
+  }
+
+  function pickRadiusTier(requested, tiers) {
+    const want = Number(requested);
+    if (!tiers.length || !Number.isFinite(want)) return null;
+    const exact = tiers.find((item) => item.miles === want);
+    if (exact) return exact;
+    const higher = tiers.find((item) => item.miles >= want);
+    if (higher) return higher;
+    return tiers.slice().sort((a, b) => Math.abs(a.miles - want) - Math.abs(b.miles - want) || a.miles - b.miles)[0] || null;
+  }
+
+  function reactChangeTarget(input) {
+    let node = input;
+    for (let depth = 0; node && depth < 5; depth += 1) {
+      const props = reactProps(node);
+      if (props && typeof props.onChange === "function") return node;
+      node = node.parentElement;
+    }
+    return input;
+  }
+
+  function setTtNumber(input, value) {
+    if (!input) return false;
+    const next = String(value);
+    input.focus();
+    callReact(input, "onFocus");
+    setNativeValue(input, next);
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: next, inputType: "insertText" }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    const target = reactChangeTarget(input);
+    const props = reactProps(target);
+    if (props && typeof props.onChange === "function") props.onChange(fakeEvent(input, "change"));
+    callReact(input, "onBlur");
+    input.dispatchEvent(new Event("blur", { bubbles: true }));
+    return String(input.value) === next || Number(input.value) === Number(next);
+  }
+
+  async function openTtSearchForm() {
+    const searchReady = [...document.querySelectorAll("button")].some((el) => shown(el) && /^\s*search\s*$/i.test(textOf(el)));
+    if (searchReady) return true;
+    const edit = ttButton((text) => /edit search|show search|expand search/i.test(text));
+    if (edit) {
+      leftClick(edit);
+      await sleep(350);
+      if (![...document.querySelectorAll("button")].some((el) => shown(el) && /^\s*search\s*$/i.test(textOf(el)))) reactClick(edit);
+      await sleep(350);
+    }
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      if ([...document.querySelectorAll("button")].some((el) => shown(el) && /^\s*search\s*$/i.test(textOf(el)))) return true;
+      await sleep(150);
+    }
+    return [...document.querySelectorAll("button")].some((el) => shown(el) && /^\s*search\s*$/i.test(textOf(el)));
+  }
+
+  async function openTtAdvancedSearch() {
+    if (ttRadiusInput("origin") || ttRadiusInput("destination")) return true;
+    const hide = ttButton((text) => /^hide advanced search$/i.test(text));
+    if (hide && (ttRadiusInput("origin") || ttRadiusInput("destination"))) return true;
+    const show = ttButton((text) => /^show advanced search$/i.test(text));
+    if (show) {
+      leftClick(show);
+      await sleep(350);
+      if (!(ttRadiusInput("origin") || ttRadiusInput("destination"))) reactClick(show);
+      await sleep(350);
+    }
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      if (ttRadiusInput("origin") || ttRadiusInput("destination")) return true;
+      await sleep(150);
+    }
+    return Boolean(ttRadiusInput("origin") || ttRadiusInput("destination"));
+  }
+
+  async function applyTtRadiusField(which, requested) {
+    const want = Number(requested);
+    if (!Number.isFinite(want) || want <= 0) return { ok: true, applied: null, reason: "" };
+    let input = ttRadiusInput(which);
+    if (!input) {
+      const box = ttLaneRoot(which);
+      const trigger = box && [...box.querySelectorAll("input, select, [role=combobox], button")].find((el) => shown(el) && /radius|deadhead|dh-?o|dh-?d|miles/i.test(`${ttLabelText(el)} ${textOf(el)}`));
+      if (trigger) {
+        leftClick(trigger);
+        await sleep(300);
+      }
+      const tiers = radiusTiers(box || document);
+      const picked = pickRadiusTier(want, tiers);
+      if (picked) {
+        leftClick(picked.el);
+        await sleep(250);
+        return { ok: true, applied: picked.miles, reason: "" };
+      }
+      input = ttRadiusInput(which);
+    }
+    if (input && (input.tagName === "SELECT" || input.getAttribute("role") === "combobox" || input.readOnly)) {
+      leftClick(input);
+      await sleep(300);
+      const tiers = radiusTiers(document);
+      const picked = pickRadiusTier(want, tiers);
+      if (!picked) return { ok: false, applied: null, reason: `${which === "origin" ? "DH-O" : "DH-D"} tier not found` };
+      leftClick(picked.el);
+      await sleep(250);
+      return { ok: true, applied: picked.miles, reason: "" };
+    }
+    if (!input) return { ok: false, applied: null, reason: `${which === "origin" ? "Origin" : "Destination"} search radius input not found` };
+    if (!setTtNumber(input, want)) return { ok: false, applied: Number(input.value) || null, reason: `${which === "origin" ? "DH-O" : "DH-D"} input did not keep ${want}` };
+    const deadline = Date.now() + 1200;
+    while (Date.now() < deadline) {
+      input = ttRadiusInput(which) || input;
+      if (Number(input.value) === want) return { ok: true, applied: want, reason: "" };
+      await sleep(100);
+    }
+    return { ok: Number(input.value) === want, applied: Number(input.value) || null, reason: Number(input.value) === want ? "" : `${which === "origin" ? "DH-O" : "DH-D"} stayed at ${input.value || "empty"}` };
+  }
+
+  function ttSearchState() {
+    try {
+      let raw = String(location.hash || "").replace(/^#load-search=/, "");
+      if (!raw) return null;
+      raw = decodeURIComponent(raw);
+      let parsed = JSON.parse(raw);
+      if (typeof parsed === "string") parsed = JSON.parse(parsed);
+      const state = parsed && parsed.state ? parsed.state : parsed;
+      return state && typeof state === "object" ? state : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function ttDraftRadius() {
+    const state = ttSearchState();
+    const draft = state && state.loadSearchDraft ? state.loadSearchDraft : null;
+    if (!draft) return null;
+    return {
+      origin: draft.originSearchRadius,
+      destination: draft.destinationSearchRadius,
+      weight: draft.weight,
+      length: draft.length,
+    };
+  }
+
+  async function waitForTtDraft(expected) {
+    const deadline = Date.now() + 5000;
+    let last = ttDraftRadius();
+    while (Date.now() < deadline) {
+      last = ttDraftRadius();
+      const originOk = expected.origin == null || (last && Number(last.origin) === Number(expected.origin));
+      const destOk = expected.destination == null || (last && Number(last.destination) === Number(expected.destination));
+      const weightOk = expected.weight == null || (last && Number(last.weight) === Number(expected.weight));
+      const lengthOk = expected.length == null || (last && Number(last.length) === Number(expected.length));
+      if (originOk && destOk && weightOk && lengthOk) return { ok: true, draft: last };
+      await sleep(150);
+    }
+    return { ok: false, draft: last };
+  }
+
+  async function radius(filters) {
+    const originMiles = filters && filters.origin ? Number(filters.maxDeadhead) : null;
+    const destMiles = filters && filters.destination ? Number(filters.destDeadhead || filters.maxDeadhead) : null;
+    if (!(await openTtSearchForm())) {
+      return { ok: false, reason: `search form stayed closed (radius controls: ${ttRadiusSummary()})`, origin: null, destination: null, seen: ttRadiusSummary() };
+    }
+    if ((originMiles || destMiles) && !(await openTtAdvancedSearch())) {
+      return { ok: false, reason: `advanced search did not open (radius controls: ${ttRadiusSummary()})`, origin: null, destination: null, seen: ttRadiusSummary() };
+    }
+    const origin = originMiles ? await applyTtRadiusField("origin", originMiles) : { ok: true, applied: null, reason: "" };
+    const destination = destMiles ? await applyTtRadiusField("destination", destMiles) : { ok: true, applied: null, reason: "" };
+    if (filters && filters.maxWeightLbs) {
+      const weight = [...document.querySelectorAll("input")].find((el) => shown(el) && /max weight/i.test(ttLabelText(el)));
+      if (weight) setTtNumber(weight, filters.maxWeightLbs);
+    }
+    if (filters && filters.lengthFt) {
+      const length = [...document.querySelectorAll("input")].find((el) => shown(el) && /max length/i.test(ttLabelText(el)));
+      if (length) setTtNumber(length, filters.lengthFt);
+    }
+    const drafted = await waitForTtDraft({
+      origin: origin.applied,
+      destination: destination.applied,
+      weight: null,
+      length: null,
+    });
+    const originInput = ttRadiusInput("origin");
+    const destInput = ttRadiusInput("destination");
+    const originOk = !originMiles || (origin.ok && drafted.ok && (!originInput || Number(originInput.value) === Number(origin.applied || originMiles)));
+    const destOk = !destMiles || (destination.ok && drafted.ok && (!destInput || Number(destInput.value) === Number(destination.applied || destMiles)));
+    const seen = `${ttRadiusSummary()}; draft ${drafted.draft ? `${drafted.draft.origin ?? "empty"}/${drafted.draft.destination ?? "empty"}` : "unreadable"}`;
+    if (originOk && destOk) {
+      return {
+        ok: true,
+        reason: "",
+        origin: origin.applied,
+        destination: destination.applied,
+        seen,
+      };
+    }
+    const misses = [];
+    if (!originOk) misses.push("DH-O");
+    if (!destOk) misses.push("DH-D");
+    const detail = [origin.reason, destination.reason, drafted.ok ? "" : "search draft did not keep the radius"].filter(Boolean).join("; ");
+    return {
+      ok: false,
+      reason: `${misses.join(", ")} did not apply${detail ? ` (${detail})` : ""} (radius controls: ${seen})`,
+      origin: origin.applied,
+      destination: destination.applied,
+      seen,
+    };
+  }
+
+  const TS_TRAILER_OPTIONS = [
+    "(V) Dry Van",
+    "(R) Reefer",
+    "(F) Flatbed",
+    "(PO) Power Only",
+    "(SD) Step Deck",
+    "(N) Conestoga",
+    "(C) Container",
+    "(SB) Box Truck",
+    "(CV) Cargo Van",
+    "(RGN) Gooseneck",
+  ];
+
+  function laidOut(el) {
+    if (!shown(el)) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 1 && rect.height > 1;
+  }
+
+  function tsClearButton(root) {
+    const scope = root || document;
+    return [...scope.querySelectorAll('button, [role="button"]')].find((el) => {
+      if (!shown(el)) return false;
+      const label = `${el.getAttribute("aria-label") || ""} ${textOf(el)}`.replace(/\s+/g, " ").trim();
+      return /clear value|clear selection|^clear$/i.test(label) || /^[×x]$/i.test(textOf(el));
+    }) || null;
+  }
+
+  function tsTrailerLabel() {
+    return [...document.querySelectorAll("label, span, div, p, legend")].find((el) => shown(el) && /^\s*trailer types?\s*\*?\s*$/i.test(textOf(el))) || null;
+  }
+
+  function tsTrailerRoot() {
+    const label = tsTrailerLabel();
+    if (!label) return null;
+    let node = label.parentElement;
+    while (node && node !== document.body) {
+      const text = textOf(node);
+      if (/trailer type/i.test(text) && text.length < 400 && !/pickup date|delivery location/i.test(text)) return node;
+      node = node.parentElement;
+    }
+    return label.closest("label, div, section, form") || label.parentElement;
+  }
+
+  function isTsClearControl(el) {
+    if (!el) return false;
+    const label = `${el.getAttribute("aria-label") || ""} ${textOf(el)}`.replace(/\s+/g, " ").trim();
+    return /clear value|clear selection|^clear$/i.test(label) || /^[×x]$/i.test(textOf(el));
+  }
+
+  function tsTrailerTrigger() {
+    const named = [...document.querySelectorAll('[name="trailerTypes"], [data-name="trailerTypes"]')].find((el) => shown(el) && !isTsClearControl(el));
+    if (named) {
+      const clickable = named.closest('[role="combobox"], [aria-haspopup], button, [role="button"]') || named;
+      if (!isTsClearControl(clickable)) return clickable;
+    }
+    const root = tsTrailerRoot();
+    if (root) {
+      const combo = [...root.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"], [aria-haspopup="menu"]')].find((el) => shown(el) && !isTsClearControl(el));
+      if (combo) return combo;
+      const field = [...root.querySelectorAll("button, [role=button], [class*='DallasSelect'], [class*='Select']")].find((el) => {
+        if (!shown(el) || isTsClearControl(el)) return false;
+        const label = `${el.getAttribute("aria-label") || ""} ${textOf(el)}`;
+        return /trailer type|dry van|reefer|flatbed|select an option|\([A-Z0-9]+\)/i.test(label) || Boolean(el.getAttribute("aria-haspopup"));
+      });
+      if (field) return field;
+    }
+    return [...document.querySelectorAll('[role="combobox"], button, [aria-haspopup]')].find((el) => shown(el) && !isTsClearControl(el) && /trailer type/i.test(`${textOf(el)} ${el.getAttribute("aria-label") || ""}`)) || null;
+  }
+
+  function stripTsClearGlyph(text) {
+    return String(text || "")
+      .replace(/×/g, " ")
+      .replace(/(^|\s)x(\s|$)/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function tsTrailerText() {
+    const trigger = tsTrailerTrigger();
+    const raw = trigger ? textOf(trigger) : "";
+    const cleaned = stripTsClearGlyph(raw.replace(/trailer types?\s*\*?/ig, " "));
+    const exact = TS_TRAILER_OPTIONS.find((label) => cleaned === label || cleaned.includes(label));
+    if (exact) return exact;
+    const many = cleaned.match(/\((\d+)\)\s*trailer types/i);
+    if (many) return `(${many[1]}) trailer types`;
+    if (cleaned) return cleaned;
+    const root = tsTrailerRoot();
+    const fallback = root ? stripTsClearGlyph(textOf(root).replace(/trailer types?\s*\*?/ig, " ")) : "";
+    return TS_TRAILER_OPTIONS.find((label) => fallback === label) || fallback;
+  }
+
+  function tsTrailerMatches(labels) {
+    if (!labels || !labels.length) return true;
+    const text = tsTrailerText();
+    if (!text || /select an option/i.test(text)) return false;
+    if (labels[0] === "ALL") return /^\(10\)\s*trailer types$/i.test(text) || TS_TRAILER_OPTIONS.every((label) => text.includes(label) || tsTrailerText() === "(10) trailer types");
+    if (labels.length === 1) return text === labels[0] || text.includes(labels[0]);
+    return new RegExp(`^\\(${labels.length}\\)\\s*trailer types$`, "i").test(text);
+  }
+
+  function tsOptionNode(label) {
+    const wanted = String(label || "").replace(/\s+/g, " ").trim();
+    const nodes = [...document.querySelectorAll('span[class*="DallasText_root"], [role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"], [role="menuitem"], li, button')];
+    const usable = (el) => {
+      if (!laidOut(el)) return false;
+      const trigger = tsTrailerTrigger();
+      if (trigger && trigger.contains(el) && !el.closest('[role="listbox"], [role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"]')) return false;
+      return true;
+    };
+    return nodes.find((el) => usable(el) && textOf(el) === wanted)
+      || nodes.find((el) => usable(el) && textOf(el).startsWith(wanted) && textOf(el).length <= wanted.length + 8)
+      || null;
+  }
+
+  function tsOptionRow(node) {
+    if (!node) return null;
+    return node.closest('[role="option"], [class*="dallas-option-item"], [role="menuitemcheckbox"], [role="menuitem"], li, button')
+      || node.parentElement
+      || node;
+  }
+
+  function tsVisibleTrailerLabels() {
+    return TS_TRAILER_OPTIONS.filter((label) => Boolean(tsOptionNode(label)));
+  }
+
+  async function openTsTrailerMenu() {
+    if (tsVisibleTrailerLabels().length) return { ok: true, reason: "" };
+    const trigger = tsTrailerTrigger();
+    if (!trigger) return { ok: false, reason: "no trigger found" };
+    leftClick(trigger);
+    const deadline = Date.now() + 1800;
+    while (Date.now() < deadline) {
+      if (tsVisibleTrailerLabels().length) return { ok: true, reason: "" };
+      await sleep(150);
+    }
+    reactClick(trigger);
+    const retry = Date.now() + 1800;
+    while (Date.now() < retry) {
+      if (tsVisibleTrailerLabels().length) return { ok: true, reason: "" };
+      await sleep(150);
+    }
+    return { ok: false, reason: "menu did not open" };
+  }
+
+  async function clearTsTrailer() {
+    const text = tsTrailerText();
+    if (!text || /select an option/i.test(text)) return true;
+    const root = tsTrailerRoot() || document;
+    const button = tsClearButton(root);
+    if (!button) return false;
+    leftClick(button);
+    reactClick(button);
+    await sleep(250);
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) {
+      const next = tsTrailerText();
+      if (!next || /select an option/i.test(next)) return true;
+      await sleep(100);
+    }
+    return !tsTrailerText() || /select an option/i.test(tsTrailerText());
+  }
+
+  async function chooseTsTrailerLabel(label) {
+    const opened = await openTsTrailerMenu();
+    if (!opened.ok) return opened;
+    const node = tsOptionNode(label);
+    if (!node) return { ok: false, reason: `option not found; saw: ${tsVisibleTrailerLabels().join(", ") || "none"}` };
+    const row = tsOptionRow(node);
+    leftClick(row);
+    reactClick(row);
+    await sleep(200);
+    if (tsTrailerText().includes(label) || tsTrailerMatches([label]) || /^\(\d+\)\s*trailer types$/i.test(tsTrailerText())) {
+      return { ok: true, reason: "" };
+    }
+    leftClick(node);
+    reactClick(node);
+    await sleep(200);
+    if (tsTrailerText().includes(label) || tsTrailerMatches([label]) || /^\(\d+\)\s*trailer types$/i.test(tsTrailerText())) {
+      return { ok: true, reason: "" };
+    }
+    return { ok: false, reason: `option not found; saw: ${tsVisibleTrailerLabels().join(", ") || tsTrailerText() || "none"}` };
+  }
+
+  async function trailer(labels) {
+    const wanted = Array.isArray(labels) ? labels.filter(Boolean) : [];
+    if (!wanted.length) return { ok: true, reason: "", seen: [], selected: "" };
+    await closeTsEditor();
+    if (tsTrailerMatches(wanted)) {
+      return { ok: true, reason: "", seen: wanted.slice(), selected: tsTrailerText() };
+    }
+    if (!tsTrailerTrigger()) return { ok: false, reason: "no trigger found", seen: [], selected: tsTrailerText() };
+    if (tsTrailerText() && !/select an option/i.test(tsTrailerText())) {
+      await clearTsTrailer();
+      await sleep(200);
+      if (tsTrailerMatches(wanted)) {
+        return { ok: true, reason: "", seen: wanted.slice(), selected: tsTrailerText() };
+      }
+    }
+    const opened = await openTsTrailerMenu();
+    if (!opened.ok) {
+      if (tsTrailerMatches(wanted)) return { ok: true, reason: "", seen: wanted.slice(), selected: tsTrailerText() };
+      return { ok: false, reason: opened.reason, seen: tsVisibleTrailerLabels(), selected: tsTrailerText() };
+    }
+    const seen = tsVisibleTrailerLabels();
+    const targets = wanted[0] === "ALL" ? (seen.length ? seen : TS_TRAILER_OPTIONS.slice()) : wanted;
+    for (const label of targets) {
+      const chosen = await chooseTsTrailerLabel(label);
+      if (!chosen.ok && wanted[0] !== "ALL") {
+        return { ok: false, reason: chosen.reason, seen: chosen.reason.includes("saw:") ? seen : tsVisibleTrailerLabels(), selected: tsTrailerText() };
+      }
+    }
+    await sleep(200);
+    if (tsVisibleTrailerLabels().length) {
+      const header = tsTrailerLabel();
+      if (header) leftClick(header);
+      else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await sleep(150);
+    }
+    if (tsTrailerMatches(wanted) || (wanted.length === 1 && tsTrailerText().includes(wanted[0]))) {
+      return { ok: true, reason: "", seen, selected: tsTrailerText() };
+    }
+    if (!seen.length) return { ok: false, reason: "menu did not open", seen, selected: tsTrailerText() };
+    const missing = targets.filter((label) => !seen.includes(label) && !tsTrailerText().includes(label));
+    if (missing.length) return { ok: false, reason: `option not found; saw: ${seen.join(", ") || "none"}`, seen, selected: tsTrailerText() };
+    return { ok: false, reason: `option not found; saw: ${seen.join(", ") || tsTrailerText() || "none"}`, seen, selected: tsTrailerText() };
+  }
+
+  window.__hauldeskPlace = { version: VERSION, revision: REVISION, fill, close, radius, trailer };
 })();

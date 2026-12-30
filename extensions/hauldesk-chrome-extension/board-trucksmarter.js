@@ -851,12 +851,13 @@
 
   function pointerClick(el) {
     if (!el) return false;
-    const opts = { bubbles: true, cancelable: true, view: window };
-    el.dispatchEvent(new PointerEvent("pointerdown", opts));
-    el.dispatchEvent(new MouseEvent("mousedown", opts));
-    el.dispatchEvent(new PointerEvent("pointerup", opts));
-    el.dispatchEvent(new MouseEvent("mouseup", opts));
-    el.dispatchEvent(new MouseEvent("click", opts));
+    const down = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 };
+    const up = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0 };
+    el.dispatchEvent(new PointerEvent("pointerdown", down));
+    el.dispatchEvent(new MouseEvent("mousedown", down));
+    el.dispatchEvent(new PointerEvent("pointerup", up));
+    el.dispatchEvent(new MouseEvent("mouseup", up));
+    el.dispatchEvent(new MouseEvent("click", up));
     return true;
   }
 
@@ -944,7 +945,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.13",
+        hookVersion: "1.0.14",
         type: "TS_CLOSE_PLACE",
         requestId,
       }, window.location.origin);
@@ -1010,7 +1011,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.13",
+        hookVersion: "1.0.14",
         type: "TS_FILL_PLACE",
         requestId,
         which,
@@ -1203,16 +1204,33 @@
     return labels;
   }
 
+  function trailerClearControl(el) {
+    if (!el) return false;
+    const label = `${el.getAttribute("aria-label") || ""} ${(el.innerText || el.textContent || "")}`.replace(/\s+/g, " ").trim();
+    return /clear value|clear selection|^clear$/i.test(label) || /^[×x]$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim());
+  }
+
   function trailerControl() {
-    const named = [...document.querySelectorAll('[name="trailerTypes"], [data-name="trailerTypes"]')].find((el) => visible(el));
-    if (named) return named;
+    const named = [...document.querySelectorAll('[name="trailerTypes"], [data-name="trailerTypes"]')].find((el) => visible(el) && !trailerClearControl(el));
+    if (named) {
+      const clickable = named.closest('[role="combobox"], [aria-haspopup], button, [role="button"]') || named;
+      if (!trailerClearControl(clickable)) return clickable;
+    }
     const labeled = [...document.querySelectorAll("label, span, div, p, legend")].find((el) => visible(el) && /^\s*trailer types?\s*\*?\s*$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
     if (labeled) {
-      const root = labeled.closest("label, div, section, form") || labeled.parentElement;
-      const control = root && [...root.querySelectorAll('[role="combobox"], button, [aria-haspopup]')].find((el) => visible(el));
+      let root = labeled.parentElement;
+      while (root && root !== document.body) {
+        const text = (root.innerText || "").replace(/\s+/g, " ");
+        if (/trailer type/i.test(text) && text.length < 400) break;
+        root = root.parentElement;
+      }
+      root = root || labeled.closest("label, div, section, form") || labeled.parentElement;
+      const combo = root && [...root.querySelectorAll('[role="combobox"], [aria-haspopup]')].find((el) => visible(el) && !trailerClearControl(el));
+      if (combo) return combo;
+      const control = root && [...root.querySelectorAll('[role="combobox"], button, [aria-haspopup], [role="button"]')].find((el) => visible(el) && !trailerClearControl(el));
       if (control) return control;
     }
-    return [...document.querySelectorAll('[role="combobox"], button')].find((el) => visible(el) && /trailer type/i.test(controlLabel(el))) || null;
+    return [...document.querySelectorAll('[role="combobox"], button')].find((el) => visible(el) && !trailerClearControl(el) && /trailer type/i.test(controlLabel(el))) || null;
   }
 
   function trailerFieldRoot() {
@@ -1231,8 +1249,9 @@
     const control = trailerControl();
     if (!control) return "";
     return (control.innerText || control.textContent || "")
+      .replace(/×/g, " ")
+      .replace(/(^|\s)x(\s|$)/gi, " ")
       .replace(/\s+/g, " ")
-      .replace(/\s*[×x]\s*$/i, "")
       .trim();
   }
 
@@ -1250,7 +1269,7 @@
     if (!labels.length) return true;
     if (!text || /select an option/i.test(text)) return false;
     if (labels[0] === "ALL") return trailerSelectionCount(text) >= TS_TRAILER_OPTIONS.length || /^\(10\)\s*trailer types$/i.test(text);
-    if (labels.length === 1) return text === labels[0];
+    if (labels.length === 1) return text === labels[0] || text.includes(labels[0]);
     return new RegExp(`^\\(${labels.length}\\)\\s*trailer types$`, "i").test(text);
   }
 
@@ -1286,6 +1305,7 @@
     const button = trailerClearButton();
     if (!button) return false;
     pointerClick(button);
+    await sleep(250);
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
       if (trailerSelectionCount() === 0) return true;
@@ -1301,6 +1321,12 @@
     pointerClick(control);
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
+      if (visibleTrailerLabels().length) return true;
+      await sleep(150);
+    }
+    pointerClick(control);
+    const retry = Date.now() + 1500;
+    while (Date.now() < retry) {
       if (visibleTrailerLabels().length) return true;
       await sleep(150);
     }
@@ -1351,20 +1377,67 @@
       && labels.every((label) => lastTrailerReport.selected.includes(label));
   }
 
+  let lastTrailerReason = "";
+
   function trailerNote() {
     const seen = lastTrailerReport.seen.join(", ") || "none";
     const selected = lastTrailerReport.selected.join(", ") || "none";
     return `Trailer options seen: ${seen}. Trailer options selected: ${selected}.`;
   }
 
+  function askTrailer(labels) {
+    const requestId = `ts-trailer-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, 12000);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
+        if (event.data.type !== "TS_SET_TRAILER_RESULT" || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-ts-replay",
+        hookVersion: "1.0.14",
+        type: "TS_SET_TRAILER",
+        requestId,
+        labels: labels || [],
+      }, window.location.origin);
+    });
+  }
+
+  function trailerFailReason() {
+    if (lastTrailerReason) return lastTrailerReason;
+    if (!trailerControl()) return "no trigger found";
+    if (!visibleTrailerLabels().length && !trailerDisplayMatches(lastTrailerReport.wanted || [])) return "menu did not open";
+    const seen = lastTrailerReport.seen.join(", ") || visibleTrailerLabels().join(", ") || "none";
+    return `option not found; saw: ${seen}`;
+  }
+
   async function pickTrailerTypes(filters) {
     const labels = trailerLabels(filters || {});
     lastTrailerReport = { seen: [], selected: [], wanted: labels.slice() };
+    lastTrailerReason = "";
     if (!labels.length) return true;
     if (locationEditorOpen() && !(await closeLocationEditor())) return false;
-    if (labels.length === 1 && labels[0] !== "ALL" && trailerText() === labels[0]) {
-      lastTrailerReport.seen = [labels[0]];
-      lastTrailerReport.selected = [labels[0]];
+    if (trailerDisplayMatches(labels)) {
+      lastTrailerReport.seen = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
+      lastTrailerReport.selected = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
+      return true;
+    }
+    const hooked = await askTrailer(labels);
+    if (hooked && hooked.ok) {
+      lastTrailerReport.seen = Array.isArray(hooked.seen) && hooked.seen.length ? hooked.seen : labels.slice();
+      lastTrailerReport.selected = labels[0] === "ALL" ? (lastTrailerReport.seen.length ? lastTrailerReport.seen : labels.slice()) : labels.slice();
+      if (trailerDisplayMatches(labels) || trailerStuck(labels)) return true;
+    }
+    if (hooked && hooked.reason) lastTrailerReason = String(hooked.reason);
+    if (trailerDisplayMatches(labels)) {
+      lastTrailerReport.selected = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
       return true;
     }
 
@@ -1375,7 +1448,9 @@
     }
     if (!(await openTrailerPicker())) {
       lastTrailerReport.selected = trailerText() && !/select an option/i.test(trailerText()) ? [trailerText()] : [];
-      return trailerDisplayMatches(labels) || trailerSelectionCount() > 0;
+      if (trailerDisplayMatches(labels)) return true;
+      lastTrailerReason = trailerControl() ? "menu did not open" : "no trigger found";
+      return false;
     }
     lastTrailerReport.seen = visibleTrailerLabels();
     const wanted = labels[0] === "ALL" ? (lastTrailerReport.seen.length ? lastTrailerReport.seen : TS_TRAILER_OPTIONS.slice()) : labels;
@@ -1389,16 +1464,21 @@
     const text = trailerText();
     lastTrailerReport.selected = labels[0] === "ALL" && trailerSelectionCount(text) >= wanted.length
       ? wanted.slice()
-      : labels.length === 1 && text === labels[0]
+      : labels.length === 1 && (text === labels[0] || text.includes(labels[0]))
         ? [labels[0]]
         : trailerSelectionCount(text) === labels.length
           ? labels.slice()
           : text && !/select an option/i.test(text) ? [text] : [];
-    const ok = trailerDisplayMatches(labels) || (trailerSelectionCount() > 0 && labels[0] !== "ALL" && labels.length === 1 && text === labels[0]);
+    const ok = trailerDisplayMatches(labels) || (trailerSelectionCount() > 0 && labels[0] !== "ALL" && labels.length === 1 && (text === labels[0] || text.includes(labels[0])));
     await closeTrailerPicker();
     await sleep(150);
-    if (trailerSelectionCount() === 0) return false;
-    return ok || trailerDisplayMatches(labels);
+    if (trailerSelectionCount() === 0) {
+      lastTrailerReason = lastTrailerReason || (lastTrailerReport.seen.length ? `option not found; saw: ${lastTrailerReport.seen.join(", ")}` : "menu did not open");
+      return false;
+    }
+    if (ok || trailerDisplayMatches(labels)) return true;
+    lastTrailerReason = lastTrailerReason || `option not found; saw: ${(lastTrailerReport.seen.join(", ") || trailerText() || "none")}`;
+    return false;
   }
 
   async function waitForSearchForm() {
@@ -1578,7 +1658,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.13",
+        hookVersion: "1.0.14",
         type,
         requestId,
         filters: filters || {},
@@ -1672,7 +1752,7 @@
     }
     if (!trailerReady) {
       scoutArmed = false;
-      const failed = shared.fail("TruckSmarter", "could not select Trailer Type");
+      const failed = shared.fail("TruckSmarter", `could not select Trailer Type (${trailerFailReason()})`);
       pushLoads([], activeRequestId, "none", "scout", failed.note);
       return failed;
     }

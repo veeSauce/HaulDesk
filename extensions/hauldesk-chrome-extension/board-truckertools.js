@@ -606,7 +606,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.13",
+        hookVersion: "1.0.14",
         type: "TT_FILL_PLACE",
         requestId,
         which,
@@ -709,11 +709,84 @@
   }
 
   function setNumberField(label, value) {
-    const input = [...document.querySelectorAll("input")].find((el) => visible(el) && !el.disabled && new RegExp(label, "i").test((el.closest("div") && el.closest("div").innerText) || ""));
+    const input = [...document.querySelectorAll("input")].find((el) => {
+      if (!visible(el) || el.disabled) return false;
+      const labelled = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+      const blob = `${labelled ? labelled.innerText || "" : ""} ${el.getAttribute("aria-label") || ""} ${(el.closest(".MuiFormControl-root, div") && el.closest(".MuiFormControl-root, div").innerText) || ""}`;
+      return new RegExp(label, "i").test(blob);
+    });
     if (!input || value == null || value === "") return false;
     const ok = setInput(input, String(value));
     input.dispatchEvent(new Event("blur", { bubbles: true }));
     return ok;
+  }
+
+  function radiusControlSummary() {
+    const bits = [];
+    for (const el of document.querySelectorAll("input, select, button")) {
+      if (!visible(el)) continue;
+      const labelled = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+      const label = el.tagName === "INPUT" || el.tagName === "SELECT"
+        ? `${(labelled && labelled.innerText) || el.getAttribute("aria-label") || ""}=${el.value || ""}`.replace(/\s+/g, " ").trim()
+        : (el.innerText || "").replace(/\s+/g, " ").trim();
+      if (!/radius|deadhead|dh-?o|dh-?d|advanced search/i.test(label)) continue;
+      if (label && !bits.includes(label)) bits.push(label.slice(0, 70));
+      if (bits.length >= 6) break;
+    }
+    return bits.join("; ") || "none";
+  }
+
+  function ttDraftRadii() {
+    try {
+      let raw = String(location.hash || "").replace(/^#load-search=/, "");
+      if (!raw) return null;
+      raw = decodeURIComponent(raw);
+      let parsed = JSON.parse(raw);
+      if (typeof parsed === "string") parsed = JSON.parse(parsed);
+      const state = parsed && parsed.state ? parsed.state : parsed;
+      const draft = state && state.loadSearchDraft ? state.loadSearchDraft : null;
+      if (!draft) return null;
+      return { origin: draft.originSearchRadius, destination: draft.destinationSearchRadius };
+    } catch {
+      return null;
+    }
+  }
+
+  async function waitForDraftRadii(originMiles, destMiles) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const draft = ttDraftRadii();
+      const originOk = originMiles == null || (draft && Number(draft.origin) === Number(originMiles));
+      const destOk = destMiles == null || (draft && Number(draft.destination) === Number(destMiles));
+      if (originOk && destOk) return true;
+      await sleep(150);
+    }
+    return false;
+  }
+
+  function askRadius(filters) {
+    const requestId = `tt-radius-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, 18000);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-page") return;
+        if (event.data.type !== "TT_SET_RADIUS_RESULT" || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-tt-replay",
+        hookVersion: "1.0.14",
+        type: "TT_SET_RADIUS",
+        requestId,
+        filters: filters || {},
+      }, window.location.origin);
+    });
   }
 
   function equipmentInput() {
@@ -900,13 +973,21 @@
     }
   }
 
-  function filterMismatch(filters, check) {
+  function radiusMatches(captured, requested, applied) {
+    if (!requested) return true;
+    if (captured == null || captured === "") return false;
+    if (Number(captured) === Number(requested)) return true;
+    if (applied != null && Number(captured) === Number(applied)) return true;
+    return false;
+  }
+
+  function filterMismatch(filters, check, applied) {
     if (!check) return "Trucker Tools search request was not captured.";
     const misses = [];
     if (filters.origin && !check.originSet) misses.push("origin");
     if (filters.destination && !check.destinationSet) misses.push("destination");
-    if (filters.origin && filters.maxDeadhead && Number(check.originRadius) !== Number(filters.maxDeadhead)) misses.push("DH-O");
-    if (filters.destination && filters.destDeadhead && Number(check.destinationRadius) !== Number(filters.destDeadhead)) misses.push("DH-D");
+    if (filters.origin && filters.maxDeadhead && !radiusMatches(check.originRadius, filters.maxDeadhead, applied && applied.origin)) misses.push("DH-O");
+    if (filters.destination && filters.destDeadhead && !radiusMatches(check.destinationRadius, filters.destDeadhead, applied && applied.destination)) misses.push("DH-D");
     if (filters.dateStart && check.dateStart !== filters.dateStart) misses.push("start date");
     if (filters.dateEnd && check.dateEnd !== filters.dateEnd) misses.push("end date");
     if (filters.maxWeightLbs && Number(check.weight) !== Number(filters.maxWeightLbs)) misses.push("weight");
@@ -952,7 +1033,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.13",
+        hookVersion: "1.0.14",
         type,
         requestId,
         filters: filters || {},
@@ -1076,13 +1157,29 @@
         await sleep(300);
       }
     }
-    clickNamed("show advanced search");
-    await sleep(600);
-    if (filters.origin && filters.maxDeadhead) setNumberField("origin search radius", String(filters.maxDeadhead));
-    if (filters.destination && filters.destDeadhead) setNumberField("destination search radius", String(filters.destDeadhead));
-    if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
-    if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
-    await sleep(300);
+    const radiusResult = await askRadius(filters || {});
+    if (!radiusResult || !radiusResult.ok) {
+      clickNamed("show advanced search");
+      await sleep(600);
+      const originOk = !(filters.origin && filters.maxDeadhead) || setNumberField("origin search radius", String(filters.maxDeadhead));
+      const destOk = !(filters.destination && filters.destDeadhead) || setNumberField("destination search radius", String(filters.destDeadhead));
+      if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
+      if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
+      const drafted = originOk && destOk
+        ? await waitForDraftRadii(
+          filters.origin && filters.maxDeadhead ? filters.maxDeadhead : null,
+          filters.destination && filters.destDeadhead ? filters.destDeadhead : null,
+        )
+        : false;
+      if (!originOk || !destOk || !drafted) {
+        const seen = (radiusResult && radiusResult.seen) || radiusControlSummary();
+        const detail = (radiusResult && radiusResult.reason) || `radius controls: ${seen}`;
+        const failed = shared.fail("Trucker Tools", `could not apply DH-O, DH-D (${detail})`);
+        pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+        return failed;
+      }
+    }
+    await sleep(400);
     if (labels.some((label) => /hazmat/i.test(label))) {
       const input = [...document.querySelectorAll("input")].find((el) => visible(el) && el.type === "checkbox" && /hazmat/i.test(el.value || (el.parentElement && el.parentElement.innerText) || ""));
       if (input && !input.checked) input.click();
@@ -1104,10 +1201,13 @@
     await waitForLoads(previousCount);
     const loads = capturedLoads(filters || {});
     const check = searchCheck();
-    const mismatch = filterMismatch(filters, check);
+    const mismatch = filterMismatch(filters, check, radiusResult);
     scoutArmed = false;
     if (mismatch || lastCapture.outsideLane) {
-      const failed = shared.fail("Trucker Tools", mismatch ? mismatch.replace(/^Trucker Tools search did not apply /, "could not apply ") : "results were outside the requested lane");
+      const radiusDetail = /DH-O|DH-D/.test(mismatch || "")
+        ? ` (requested ${filters.maxDeadhead || "none"}/${filters.destDeadhead || "none"}, captured ${check && check.originRadius != null ? check.originRadius : "missing"}/${check && check.destinationRadius != null ? check.destinationRadius : "missing"}; radius controls: ${(radiusResult && radiusResult.seen) || radiusControlSummary()})`
+        : "";
+      const failed = shared.fail("Trucker Tools", mismatch ? `${mismatch.replace(/^Trucker Tools search did not apply /, "could not apply ").replace(/\.$/, "")}${radiusDetail}` : "results were outside the requested lane");
       pushLoads([], activeRequestId, "none", "scout", failed.note);
       return failed;
     }

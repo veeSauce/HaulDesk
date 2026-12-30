@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.13";
+  const VERSION = "1.0.14";
   if (window.__hauldeskTsHookVersion === VERSION) return;
   if (typeof window.__hauldeskTsOrigFetch === "function") window.fetch = window.__hauldeskTsOrigFetch;
   if (window.__hauldeskTsOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTsOrigOpen;
@@ -338,6 +338,28 @@
       }
       window.__hauldeskPlace.fill("trucksmarter", which, event.data.value || "").then(finish).catch((error) => {
         finish({ ok: false, reason: error instanceof Error ? error.message : "place selection failed" });
+      });
+      return;
+    }
+    if (event.data.type === "TS_SET_TRAILER") {
+      const requestId = event.data.requestId || "";
+      const finish = (result) => {
+        window.postMessage({
+          source: "hauldesk-ts-page",
+          type: "TS_SET_TRAILER_RESULT",
+          requestId,
+          ok: Boolean(result && result.ok),
+          reason: result && result.reason ? String(result.reason) : "",
+          selected: result && result.selected ? String(result.selected) : "",
+          seen: Array.isArray(result && result.seen) ? result.seen : [],
+        }, window.location.origin);
+      };
+      if (!window.__hauldeskPlace || typeof window.__hauldeskPlace.trailer !== "function") {
+        finish({ ok: false, reason: "no trigger found" });
+        return;
+      }
+      window.__hauldeskPlace.trailer(event.data.labels || []).then(finish).catch((error) => {
+        finish({ ok: false, reason: error instanceof Error ? error.message : "menu did not open" });
       });
       return;
     }

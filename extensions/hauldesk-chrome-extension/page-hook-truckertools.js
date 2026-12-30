@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.13";
+  const VERSION = "1.0.14";
   const REVISION = "capture";
   const STORE = "hauldeskTtLastSearch";
   if (window.__hauldeskTtHookVersion === VERSION && window.__hauldeskTtHookRevision === REVISION) return;
@@ -232,6 +232,29 @@
         requestId: event.data.requestId || "",
         ready: Boolean(lastSearch && lastSearch.body),
       }, window.location.origin);
+      return;
+    }
+    if (event.data.type === "TT_SET_RADIUS") {
+      const requestId = event.data.requestId || "";
+      const finish = (result) => {
+        window.postMessage({
+          source: "hauldesk-tt-page",
+          type: "TT_SET_RADIUS_RESULT",
+          requestId,
+          ok: Boolean(result && result.ok),
+          reason: result && result.reason ? String(result.reason) : "",
+          origin: result && result.origin != null ? result.origin : null,
+          destination: result && result.destination != null ? result.destination : null,
+          seen: result && result.seen ? String(result.seen) : "",
+        }, window.location.origin);
+      };
+      if (!window.__hauldeskPlace || typeof window.__hauldeskPlace.radius !== "function") {
+        finish({ ok: false, reason: "radius helper missing (radius controls: none)" });
+        return;
+      }
+      window.__hauldeskPlace.radius(event.data.filters || {}).then(finish).catch((error) => {
+        finish({ ok: false, reason: error instanceof Error ? error.message : "radius selection failed" });
+      });
       return;
     }
     if (event.data.type === "TT_FILL_PLACE") {
