@@ -1,6 +1,7 @@
 (() => {
-  if (document.documentElement.dataset.hauldeskDatBoard === "1") return;
-  document.documentElement.dataset.hauldeskDatBoard = "1";
+  const shared = globalThis.HaulDeskBoard;
+  if (!shared || !shared.claim("hauldeskDatBoard")) return;
+  document.documentElement.dataset.hauldeskDatBoard = shared.version;
   const SOURCE = "DAT One";
   let lastBodies = [];
 
@@ -143,9 +144,7 @@
   }
 
   function money(value) {
-    if (value == null || value === "") return null;
-    const n = Number(String(value).replace(/[^0-9.]/g, ""));
-    return Number.isFinite(n) && n > 0 ? n : null;
+    return shared.parseMoney(value, false);
   }
 
   function num(value) {
@@ -209,7 +208,7 @@
     if (!originCity || !destCity) return null;
     const id = textField(row, ["id", "matchId", "postingId", "loadId"]) || `${originCity}-${destCity}-${money(row.rate) ?? "na"}`;
     const poster = asRecord(row.posterInfo || row.poster || row.contact);
-    const postedRate = money(row.postedRate) ?? money(row.rate) ?? money(row.rateUsd);
+    const postedRate = shared.rateFromRow(row);
     const miles = num(row.loadedMiles) ?? num(row.miles) ?? num(row.tripMiles);
     return {
       id: `dat-${id}`,
@@ -265,7 +264,7 @@
       try { payload = JSON.parse(body); } catch { continue; }
       walk(payload, (row) => {
         const load = normalizeDashboardLoad(row);
-        if (!load || seen.has(load.id)) return;
+        if (!load || !shared.validLoad(load) || seen.has(load.id)) return;
         seen.add(load.id);
         loads.push(load);
       });
@@ -316,8 +315,8 @@
       record.href = (tr.querySelector("a[href]") && tr.querySelector("a[href]").href) || location.href;
       const origin = placeParts(tableValue(record, ["Origin", "Pickup"]));
       const dest = placeParts(tableValue(record, ["Destination", "Dest"]));
-      if (!origin.city || !dest.city) continue;
-      const postedRate = money(tableValue(record, ["Rate"]));
+      if (!shared.validCity(origin.city, origin.state) || !shared.validCity(dest.city, dest.state)) continue;
+      const postedRate = shared.rateFromText(tableValue(record, ["Rate", "Price"])) ?? money(tableValue(record, ["Rate", "Price"]));
       const trip = cellNumber(tableValue(record, ["Trip", "Trip Miles", "Miles"]));
       const pickup = tableValue(record, ["Pick Up", "Pickup", "PickUp"]);
       const equipment = tableValue(record, ["EQ", "Equipment"]) || "V";
@@ -363,44 +362,7 @@
   }
 
   function loadsFromPage() {
-    const tableLoads = loadsFromTable();
-    if (tableLoads.length) return tableLoads;
-    const text = (document.body && document.body.innerText) || "";
-    const loads = [];
-    const seen = new Set();
-    const pattern = /([A-Za-z .'-]+),\s*([A-Z]{2})\s*(?:→|->|to)\s*([A-Za-z .'-]+),\s*([A-Z]{2})/g;
-    let match;
-    while ((match = pattern.exec(text))) {
-      const originCity = titleCase(match[1]);
-      const destCity = titleCase(match[3]);
-      const id = `${originCity}-${match[2]}-${destCity}-${match[4]}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      loads.push({
-        id: `dat-${id}`,
-        source: SOURCE,
-        sourceId: id,
-        sourceUrl: safeDatUrl(location.href),
-        sourceKind: "live",
-        originCity,
-        originState: match[2],
-        destCity,
-        destState: match[4],
-        equipment: "V",
-        loadSize: "",
-        weightLbs: null,
-        lengthFt: null,
-        lengthLabel: "",
-        commodity: "",
-        pickupDate: "",
-        loadedMiles: null,
-        loadedMilesBasis: "",
-        postedRate: null,
-        rateNote: "No rate posted",
-        broker: "DAT One posting",
-      });
-    }
-    return loads.slice(0, 150);
+    return loadsFromTable().filter((load) => shared.validLoad(load));
   }
 
   function labelText(el) {
@@ -490,42 +452,57 @@
       location.assign("https://one.dat.com/search-loads");
       await sleep(2500);
     }
-    const notes = [];
-    if (!setSearchField("origin", filters.origin)) notes.push("DAT One Origin was not found.");
-    await sleep(600);
-    setSearchField("dho", String(filters.maxDeadhead || ""));
-    await sleep(500);
-    if (filters.destination) {
-      setSearchField("destination", filters.destination);
-      await sleep(500);
+    if (filters.origin && !setSearchField("origin", filters.origin)) {
+      return shared.fail("DAT One", `could not select Origin "${filters.origin}"`);
     }
-    setSearchField("dhd", String(filters.destDeadhead || ""));
+    await sleep(600);
+    if (filters.maxDeadhead && !setSearchField("dho", String(filters.maxDeadhead))) {
+      return shared.fail("DAT One", "could not apply DH-O");
+    }
+    await sleep(500);
+    if (filters.destination && !setSearchField("destination", filters.destination)) {
+      return shared.fail("DAT One", `could not select Destination "${filters.destination}"`);
+    }
+    await sleep(500);
+    if (filters.destination && filters.destDeadhead && !setSearchField("dhd", String(filters.destDeadhead))) {
+      return shared.fail("DAT One", "could not apply DH-D");
+    }
     await sleep(500);
     const labels = Array.isArray(filters.datEquipment) ? filters.datEquipment : [];
-    setSearchField("equipment", [...labels, filters.equipmentMode === "only" ? "ONLY" : "ALL"].join("|"));
+    if (!filters.equipmentAll && labels.length && !setSearchField("equipment", [...labels, filters.equipmentMode === "only" ? "ONLY" : "ALL"].join("|"))) {
+      return shared.fail("DAT One", "could not select equipment");
+    }
     await sleep(500);
     setSearchField("loadType", loadTypeLabel(filters.loadType));
     await sleep(400);
-    if (filters.lengthFt) setSearchField("length", String(filters.lengthFt));
+    if (filters.lengthFt && !setSearchField("length", String(filters.lengthFt))) {
+      return shared.fail("DAT One", "could not apply max length");
+    }
     await sleep(400);
-    if (filters.maxWeightLbs) setSearchField("weight", String(filters.maxWeightLbs));
+    if (filters.maxWeightLbs && !setSearchField("weight", String(filters.maxWeightLbs))) {
+      return shared.fail("DAT One", "could not apply max weight");
+    }
     await sleep(400);
     if (filters.dateStart || filters.dateEnd) {
-      setSearchField("dateRange", `${formatUsDate(filters.dateStart || filters.dateEnd)} - ${formatUsDate(filters.dateEnd || filters.dateStart)}`);
+      const dated = setSearchField("dateRange", `${formatUsDate(filters.dateStart || filters.dateEnd)} - ${formatUsDate(filters.dateEnd || filters.dateStart)}`);
+      if (!dated) return shared.fail("DAT One", "could not apply the pickup date range");
       await sleep(400);
     }
     const previousCount = lastBodies.length;
-    if (!clickSearch()) notes.push("DAT One Search was not found.");
+    if (!clickSearch()) return shared.fail("DAT One", "Search was not found");
     const deadline = Date.now() + 12000;
     while (Date.now() < deadline && lastBodies.length <= previousCount && !loadsFromPage().length) await sleep(400);
     await sleep(600);
-    const fromNetwork = loadsFromBodies(lastBodies);
-    const loads = fromNetwork.length ? fromNetwork : loadsFromPage();
+    const fromNetwork = loadsFromBodies(lastBodies).filter((load) => shared.validLoad(load));
+    const parsed = fromNetwork.length ? fromNetwork : loadsFromPage();
+    const accepted = shared.acceptLoads(parsed, filters || {});
+    if (accepted.rejectedOutsideLane) return shared.fail("DAT One", "results were outside the requested lane");
+    const loads = accepted.kept;
     return {
       loads,
       note: loads.length
         ? `DAT One returned ${loads.length} load${loads.length === 1 ? "" : "s"} from the signed-in tab.`
-        : `DAT One search finished with no parsed loads.${notes.length ? ` ${notes.join(" ")}` : ""}`,
+        : "DAT One search finished with no parsed loads.",
     };
   }
 
@@ -538,7 +515,7 @@
           : "DAT One is not signed in, so visible loads were not synced.",
       };
     }
-    const fromNetwork = loadsFromBodies(lastBodies);
+    const fromNetwork = loadsFromBodies(lastBodies).filter((load) => shared.validLoad(load));
     const loads = fromNetwork.length ? fromNetwork : loadsFromPage();
     return {
       loads,
@@ -553,7 +530,7 @@
       return;
     }
     if (message.type === "HAULDESK_SCOUT_REQUEST") {
-      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse({ loads: [], note: error instanceof Error ? error.message : "DAT One scout failed." }));
+      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse(shared.fail("DAT One", error instanceof Error ? error.message : "scout failed")));
       return true;
     }
     if (message.type === "SYNC_VISIBLE_LOADS") {

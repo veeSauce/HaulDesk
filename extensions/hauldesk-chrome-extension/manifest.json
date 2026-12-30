@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "HaulDesk Companion",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "Syncs signed-in Trucker Tools, TruckSmarter, and DAT One loads into HaulDesk only when you ask.",
-  "permissions": ["tabs", "storage"],
+  "permissions": ["tabs", "storage", "scripting"],
   "host_permissions": [
     "https://haul-desk.apps.grok.bot/*",
     "https://bookaload.truckertools.com/*",
@@ -27,6 +27,16 @@
         "http://127.0.0.1:43123/*",
         "http://localhost:43123/*"
       ],
+      "js": ["hauldesk-gate.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://haul-desk.apps.grok.bot/*",
+        "http://127.0.0.1:43123/*",
+        "http://localhost:43123/*"
+      ],
       "js": ["hauldesk-bridge.js"],
       "run_at": "document_start"
     },
@@ -38,7 +48,7 @@
     },
     {
       "matches": ["https://bookaload.truckertools.com/*"],
-      "js": ["board-truckertools.js"],
+      "js": ["city-coords.js", "board-shared.js", "board-truckertools.js"],
       "run_at": "document_idle"
     },
     {
@@ -49,7 +59,7 @@
     },
     {
       "matches": ["https://app.trucksmarter.com/*"],
-      "js": ["board-trucksmarter.js"],
+      "js": ["city-coords.js", "board-shared.js", "board-trucksmarter.js"],
       "run_at": "document_idle"
     },
     {
@@ -60,7 +70,7 @@
     },
     {
       "matches": ["https://one.dat.com/*", "https://login.dat.com/*"],
-      "js": ["board-datone.js"],
+      "js": ["city-coords.js", "board-shared.js", "board-datone.js"],
       "run_at": "document_idle"
     }
   ]

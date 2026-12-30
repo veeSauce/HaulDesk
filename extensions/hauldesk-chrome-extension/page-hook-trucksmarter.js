@@ -1,7 +1,15 @@
 (() => {
-  if (window.__hauldeskTsHook) return;
+  const VERSION = "1.0.11";
+  if (window.__hauldeskTsHookVersion === VERSION) return;
+  if (typeof window.__hauldeskTsOrigFetch === "function") window.fetch = window.__hauldeskTsOrigFetch;
+  if (window.__hauldeskTsOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTsOrigOpen;
+  if (window.__hauldeskTsOrigSend) XMLHttpRequest.prototype.send = window.__hauldeskTsOrigSend;
+  if (window.__hauldeskTsOrigHeader) XMLHttpRequest.prototype.setRequestHeader = window.__hauldeskTsOrigHeader;
+  window.__hauldeskTsHookVersion = VERSION;
   window.__hauldeskTsHook = true;
+  window.__hauldeskExtVersion = VERSION;
   const originalFetch = window.fetch;
+  window.__hauldeskTsOrigFetch = originalFetch;
   let lastSearch = null;
 
   function hostAllowed(url) {
@@ -22,7 +30,8 @@
   }
 
   function searchUrl(url) {
-    return /\/loads\/(searchV2Ungrouped|searchLoads|search)/i.test(String(url || ""));
+    return /\/loads\/(searchV2Ungrouped|searchLoads|search)/i.test(String(url || ""))
+      || /\/(loadboard|search)\/.*(load|search)/i.test(String(url || ""));
   }
 
   function unwrapBody(body) {
@@ -133,6 +142,9 @@
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
   const originalSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  window.__hauldeskTsOrigOpen = originalOpen;
+  window.__hauldeskTsOrigSend = originalSend;
+  window.__hauldeskTsOrigHeader = originalSetHeader;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
     this.__hauldeskUrl = String(url || "");
     this.__hauldeskMethod = String(method || "GET");
@@ -228,36 +240,73 @@
     };
   }
 
+  function writeLocation(target, location) {
+    if (!target || typeof target !== "object") return false;
+    let wrote = false;
+    if ("pickupLocations" in target) { target.pickupLocations = [location.pickup || target.pickupLocations]; wrote = true; }
+    if ("deliveryLocations" in target) { target.deliveryLocations = location.delivery ? [location.delivery] : target.deliveryLocations; wrote = true; }
+    if ("origin" in target && location.pickup) { target.origin = location.pickup; wrote = true; }
+    if ("destination" in target && location.delivery) { target.destination = location.delivery; wrote = true; }
+    if ("pickup" in target && location.pickup) { target.pickup = location.pickup; wrote = true; }
+    if ("delivery" in target && location.delivery) { target.delivery = location.delivery; wrote = true; }
+    if ("pickupLocation" in target && location.pickup) { target.pickupLocation = location.pickup; wrote = true; }
+    if ("deliveryLocation" in target && location.delivery) { target.deliveryLocation = location.delivery; wrote = true; }
+    return wrote;
+  }
+
+  function writeRadius(target, filters) {
+    if (!target || typeof target !== "object") return;
+    const originRadius = Number(filters.maxDeadhead) || 150;
+    const destRadius = Number(filters.destDeadhead) || originRadius;
+    for (const key of ["pickupRadiusMiles", "originRadius", "originRadiusMiles", "pickupRadius", "deadheadOrigin", "dhO", "originDeadhead"]) {
+      if (key in target) target[key] = originRadius;
+    }
+    for (const key of ["deliveryRadiusMiles", "destinationRadius", "destinationRadiusMiles", "deliveryRadius", "deadheadDestination", "dhD", "destinationDeadhead"]) {
+      if (key in target && filters.destination) target[key] = destRadius;
+    }
+  }
+
+  function bodyMentions(body, filters, which) {
+    const blob = JSON.stringify(body).toLowerCase();
+    const city = String(which === "origin" ? filters.originCity : filters.destCity || "").toLowerCase();
+    const lat = Number(which === "origin" ? filters.originLat : filters.destLat);
+    const latText = Number.isFinite(lat) ? lat.toFixed(2) : "";
+    return Boolean((city && blob.includes(city)) || (latText && blob.includes(latText)));
+  }
+
   function rewriteBody(raw, filters) {
     let body;
     try { body = JSON.parse(raw); } catch { return null; }
     if (!body || typeof body !== "object") return null;
     const sample = (body.filters && body.filters.trailerTypes) || body.trailerTypes;
     const trailers = trailerValues(filters, sample);
+    if (!filters.equipmentAll && equipmentCodes(filters).length && (!trailers || !trailers.length)) return null;
     if (trailers && trailers.length) {
       if (body.filters && typeof body.filters === "object") body.filters.trailerTypes = trailers;
       else body.trailerTypes = trailers;
     }
-    if (filters.origin) {
-      const pickup = cityLocation(filters, "origin");
-      if (!pickup) return null;
-      if ("pickupLocations" in body || !("origin" in body)) body.pickupLocations = [pickup];
-      else body.origin = pickup;
+    const pickup = filters.origin ? cityLocation(filters, "origin") : null;
+    const delivery = filters.destination ? cityLocation(filters, "destination") : null;
+    if (filters.origin && !pickup) return null;
+    if (filters.destination && !delivery) return null;
+    const location = { pickup, delivery };
+    writeLocation(body, location);
+    if (body.filters && typeof body.filters === "object") writeLocation(body.filters, location);
+    if (filters.origin && !("pickupLocations" in body) && !("origin" in body) && !(body.filters && ("pickupLocations" in body.filters || "origin" in body.filters))) {
+      body.pickupLocations = [pickup];
     }
-    if (filters.destination) {
-      const delivery = cityLocation(filters, "destination");
-      if (!delivery) return null;
-      if ("deliveryLocations" in body || !("destination" in body)) body.deliveryLocations = [delivery];
-      else body.destination = delivery;
+    if (filters.destination && !("deliveryLocations" in body) && !("destination" in body) && !(body.filters && ("deliveryLocations" in body.filters || "destination" in body.filters))) {
+      body.deliveryLocations = [delivery];
     }
-    if (filters.maxDeadhead && "pickupRadiusMiles" in body) body.pickupRadiusMiles = Number(filters.maxDeadhead);
-    if (filters.destination && filters.destDeadhead && "deliveryRadiusMiles" in body) body.deliveryRadiusMiles = Number(filters.destDeadhead);
-    if (!("pickupLocations" in body) && !("filters" in body) && !("trailerTypes" in body)) return null;
+    writeRadius(body, filters);
+    if (body.filters && typeof body.filters === "object") writeRadius(body.filters, filters);
+    if (filters.origin && !bodyMentions(body, filters, "origin")) return null;
+    if (filters.destination && !bodyMentions(body, filters, "destination")) return null;
     return body;
   }
 
   window.addEventListener("message", (event) => {
-    if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-board") return;
+    if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-replay" || event.data.hookVersion !== VERSION) return;
     if (event.data.type === "TS_TEMPLATE_STATUS") {
       window.postMessage({
         source: "hauldesk-ts-page",
@@ -297,6 +346,7 @@
         status: response.status,
         url: String(lastSearch.url || "").split("?")[0],
         body: text,
+        requestBody: JSON.stringify(body),
         reason: response.ok ? "" : `TruckSmarter search replay returned ${response.status}.`,
       }, window.location.origin);
     }).catch((error) => {

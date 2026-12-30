@@ -1,6 +1,12 @@
 (() => {
-  if (window.__hauldeskDatHook) return;
+  const VERSION = "1.0.11";
+  if (window.__hauldeskDatHookVersion === VERSION) return;
+  if (typeof window.__hauldeskDatOrigFetch === "function") window.fetch = window.__hauldeskDatOrigFetch;
+  if (window.__hauldeskDatOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskDatOrigOpen;
+  if (window.__hauldeskDatOrigSend) XMLHttpRequest.prototype.send = window.__hauldeskDatOrigSend;
+  window.__hauldeskDatHookVersion = VERSION;
   window.__hauldeskDatHook = true;
+  window.__hauldeskExtVersion = VERSION;
 
   function looksLikeSearch(url) {
     return /dat\.com/i.test(String(url || "")) && /search|match|load|freight/i.test(String(url || ""));
@@ -14,6 +20,7 @@
   }
 
   const originalFetch = window.fetch;
+  window.__hauldeskDatOrigFetch = originalFetch;
   window.fetch = async function (...args) {
     const response = await originalFetch.apply(this, args);
     try {
@@ -29,6 +36,8 @@
 
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
+  window.__hauldeskDatOrigOpen = originalOpen;
+  window.__hauldeskDatOrigSend = originalSend;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
     this.__hauldeskUrl = String(url || "");
     return originalOpen.call(this, method, url, ...rest);

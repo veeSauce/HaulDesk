@@ -73,7 +73,11 @@ export function isBoardLoad(load: { source?: string; seenOn?: string[]; alsoOn?:
 export function applyScoutSearchFilters(loads: LoadRecord[], filters: ScoutSearchFilters): LoadRecord[] {
   return loads.filter((load) => {
     const boardLoad = isBoardLoad(load);
-    if (boardLoad) return true;
+    if (boardLoad) {
+      const limit = filters.maxDeadhead ? filters.maxDeadhead + 50 : 0;
+      if (limit && load.deadheadMiles != null && load.deadheadMiles > limit) return false;
+      return true;
+    }
     if (filters.dateStart || filters.dateEnd) {
       const parsed = normalizePickupDate(load.pickupDate, filters.reference ?? new Date());
       if (!parsed) return false;

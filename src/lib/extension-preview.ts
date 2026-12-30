@@ -21,7 +21,7 @@ export function previewExtensionLoads(rawLoads: unknown[]): LoadRecord[] {
       withinMaxDeadhead: true,
       equipmentMatch: 1,
       loadedRpm: load.postedRate && load.loadedMiles ? Math.round((load.postedRate / load.loadedMiles) * 100) / 100 : null,
-      allInRpm: null,
+      allInRpm: load.postedRate && load.loadedMiles ? Math.round((load.postedRate / load.loadedMiles) * 100) / 100 : null,
     });
   }
   return loads;

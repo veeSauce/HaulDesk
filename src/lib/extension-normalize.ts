@@ -70,6 +70,88 @@ function positive(value: unknown): number | null {
   return n != null && n > 0 ? n : null;
 }
 
+const UI_WORDS = /\b(load board|my loads|broker directory|carrier team|refresh|search|filter|trailer type|sign in|log in|log out|sign out|pickup tbd)\b/i;
+const CITY_RE = /^[A-Za-z][A-Za-z .'-]{0,30}$/;
+const RATE_KEYS = [
+  "postedRate", "rate", "price", "totalRate", "totalPrice", "allInRate", "linehaul", "linehaulRate",
+  "bookNowPrice", "bookItNowPrice", "bookItNowRate", "offerPrice", "pay", "amount", "revenue",
+  "estimatedRate", "maxRate", "minRate", "rateAmount", "postedPrice",
+];
+const CENT_KEYS = ["rateCents", "priceCents", "amountCents", "totalRateCents", "payCents"];
+const NESTED_RATE = ["pricing", "rateInfo", "quote", "bidding", "fullLoadDetails", "payment"];
+
+function validCity(city: string, state: string) {
+  const words = city.trim().split(/\s+/).filter(Boolean);
+  if (!CITY_RE.test(city) || words.length < 1 || words.length > 4) return false;
+  if (!/^[A-Z]{2}$/.test(state)) return false;
+  if (UI_WORDS.test(city)) return false;
+  return true;
+}
+
+function moneyValue(value: unknown, cents = false): number | null {
+  if (value == null || value === "") return null;
+  if (typeof value === "object") {
+    const row = value as Record<string, unknown>;
+    return moneyValue(row.amount ?? row.value ?? row.rate ?? row.price ?? row.total, cents)
+      ?? moneyValue(row.amountCents ?? row.priceCents ?? row.rateCents, true);
+  }
+  const raw = String(value).trim();
+  if (!raw || /call|tbd|n\/?a/i.test(raw)) return null;
+  const n = Number(raw.replace(/[^0-9.]/g, ""));
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const dollars = cents ? n / 100 : n;
+  return Math.round(dollars * 100) / 100;
+}
+
+function rateFromRow(row: Record<string, unknown>, depth = 0): number | null {
+  if (depth > 3) return null;
+  for (const key of CENT_KEYS) {
+    const hit = moneyValue(row[key], true);
+    if (hit) return hit;
+  }
+  for (const key of RATE_KEYS) {
+    if (!(key in row)) continue;
+    const hit = moneyValue(row[key], /cents$/i.test(key));
+    if (hit) return hit;
+  }
+  for (const key of Object.keys(row)) {
+    if (/cents$/i.test(key)) {
+      const hit = moneyValue(row[key], true);
+      if (hit) return hit;
+    }
+  }
+  for (const key of NESTED_RATE) {
+    const nested = record(row[key]);
+    if (Object.keys(nested).length) {
+      const hit = rateFromRow(nested, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function postedRateOf(row: Record<string, unknown>) {
+  const direct = rateFromRow(row);
+  const rpm = moneyValue(row.ratePerMile ?? row.rpm ?? row.loadedRpm ?? row.pricePerMile);
+  const miles = positive(row.loadedMiles ?? row.miles ?? row.distance ?? row.tripMiles);
+  if (direct && direct >= 50) return direct;
+  if (rpm && rpm < 30 && miles) return Math.round(rpm * miles);
+  return direct;
+}
+
+function hasLoadMetadata(row: Record<string, unknown>, postedRate: number | null, loadedMiles: number | null, broker: string) {
+  if (postedRate) return true;
+  if (loadedMiles) return true;
+  if (positive(row.weightLbs ?? row.weight)) return true;
+  const pickup = text(row.pickupDate || row.pickupTimeUTC, 40);
+  if (pickup && /\d/.test(pickup) && !/tbd/i.test(pickup)) return true;
+  if (text(row.brokerEmail, 120) || text(row.brokerPhone, 40) || text(row.brokerMc, 20)) return true;
+  if (broker && !/posting$/i.test(broker)) return true;
+  const equipment = text(row.equipment || row.truckType || row.equipmentType, 80);
+  if (equipment && !/^(van|v)$/i.test(equipment)) return true;
+  return false;
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
@@ -166,10 +248,10 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
   const destObj = record(row.destination || row.dest || row.dropoff);
   const origin = place(row.originCity || originObj.city || row.origin, row.originState || originObj.state);
   const dest = place(row.destCity || row.destinationCity || destObj.city || row.destination, row.destState || row.destinationState || destObj.state);
-  if (!origin.city || !dest.city || !/^[A-Z]{2}$/.test(origin.state) || !/^[A-Z]{2}$/.test(dest.state)) return null;
+  if (!validCity(origin.city, origin.state) || !validCity(dest.city, dest.state)) return null;
   const sourceId = text(row.sourceId || row.loadId || row.id, 80) || `${origin.city}-${dest.city}`;
-  const postedRate = positive(row.postedRate ?? row.rate ?? row.bookItNowRate);
-  const loadedMiles = positive(row.loadedMiles ?? row.miles);
+  const postedRate = postedRateOf(row);
+  const loadedMiles = positive(row.loadedMiles ?? row.miles ?? row.distance ?? row.tripMiles);
   const equipmentRaw = text(row.equipment || row.truckType || row.equipmentType, 80);
   const datEquipment: Record<string, string> = {
     V: "Van", F: "Flatbed", R: "Reefer", S: "Van Insulated", SB: "Straight Box Truck",
@@ -182,6 +264,8 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
       ? normalizeTruckerToolsEquipment(equipmentRaw)
       : equipmentRaw || "Van";
   const prefix = source === "DAT One" ? "dat" : source === "TruckSmarter" ? "ts" : "tt";
+  const broker = text(row.broker && typeof row.broker === "object" ? record(row.broker).name : row.broker, 120) || `${source} posting`;
+  if (!hasLoadMetadata(row, postedRate, loadedMiles, broker)) return null;
   return {
     id: text(row.id, 120) || `${prefix}-${sourceId}`,
     source,
@@ -203,7 +287,7 @@ export function sanitizeExtensionLoad(raw: unknown): ExtensionLoad | null {
     loadedMilesBasis: text(row.loadedMilesBasis, 80) || (loadedMiles ? `posted by ${source}` : ""),
     postedRate,
     rateNote: text(row.rateNote, 80) || (postedRate ? "Posted" : "No rate posted"),
-    broker: text(row.broker && typeof row.broker === "object" ? record(row.broker).name : row.broker, 120) || `${source} posting`,
+    broker,
     brokerEmail: brokerEmailOf(row),
     brokerPhone: text(row.brokerPhone, 40) || text(row.contactPhone, 40) || text(row.contact_phone, 40) || undefined,
     brokerMc: text(row.brokerMc, 20) || undefined,

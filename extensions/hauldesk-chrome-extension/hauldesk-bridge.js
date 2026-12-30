@@ -1,6 +1,21 @@
 (() => {
-  if (document.documentElement.dataset.hauldeskBridge === "1") return;
-  document.documentElement.dataset.hauldeskBridge = "1";
+  const VERSION = "1.0.11";
+  let previousAlive = false;
+  try {
+    previousAlive = typeof window.__hauldeskBridgeLive === "function" && window.__hauldeskBridgeLive() === true;
+  } catch {
+    previousAlive = false;
+  }
+  if (window.__hauldeskBridgeVersion === VERSION && previousAlive) {
+    window.postMessage({ source: "hauldesk-bridge", type: "HAULDESK_EXTENSION_READY" }, window.location.origin);
+    return;
+  }
+  window.__hauldeskBridgeVersion = VERSION;
+  window.__hauldeskExtVersion = VERSION;
+  window.__hauldeskBridgeLive = () => {
+    try { return Boolean(chrome.runtime && chrome.runtime.id); } catch { return false; }
+  };
+  document.documentElement.dataset.hauldeskBridge = VERSION;
   const PAGE = "hauldesk-page";
   const BRIDGE = "hauldesk-bridge";
   const STORE_KEY = "hauldeskLatestLoads";
@@ -66,7 +81,7 @@
           }
           if (failure) {
             const messageText = /invalidated/i.test(failure)
-              ? "HaulDesk Companion was reloaded. Refresh this HaulDesk tab, then click Scout Live Loads again."
+              ? "HaulDesk Companion reconnected. Click Scout Live Loads again."
               : `HaulDesk Companion did not receive the request: ${failure}`;
             resolve({ error: messageText });
             return;
@@ -77,7 +92,7 @@
         const messageText = error instanceof Error ? error.message : "HaulDesk Companion could not be reached.";
         resolve({
           error: /invalidated/i.test(messageText)
-            ? "HaulDesk Companion was reloaded. Refresh this HaulDesk tab, then click Scout Live Loads again."
+            ? "HaulDesk Companion reconnected. Click Scout Live Loads again."
             : messageText,
         });
       }
@@ -91,6 +106,7 @@
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== PAGE) return;
+    if (!window.__hauldeskBridgeLive()) return;
     const type = event.data.type;
     if (type !== "HAULDESK_SCOUT_REQUEST" && type !== "HAULDESK_STATUS_REQUEST") return;
     const requestId = event.data.payload && event.data.payload.requestId ? String(event.data.payload.requestId) : "";
@@ -109,7 +125,7 @@
         payload: response && response.payload ? response.payload : response || {},
       }, window.location.origin);
     });
-  });
+  }, true);
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || (message.type !== "HAULDESK_EXTENSION_LOADS" && message.type !== "HAULDESK_BOARD_STATUS")) return;

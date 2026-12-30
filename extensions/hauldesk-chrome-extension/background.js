@@ -100,7 +100,8 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const BOARD_TIMEOUT_MS = 20000;
+const BOARD_TIMEOUT_MS = 28000;
+const EXT_VERSION = "1.0.11";
 
 function withTimeout(promise, ms, label) {
   let timer = 0;
@@ -108,7 +109,8 @@ function withTimeout(promise, ms, label) {
     timer = setTimeout(() => {
       resolve({
         loads: [],
-        note: `${label} scout timed out after ${Math.round(ms / 1000)} seconds.`,
+        error: `${label} error: scout timed out after ${Math.round(ms / 1000)} seconds — no loads pulled from ${label}`,
+        note: `${label} error: scout timed out after ${Math.round(ms / 1000)} seconds — no loads pulled from ${label}`,
         timedOut: true,
       });
     }, ms);
@@ -145,6 +147,17 @@ async function collectFromBoards(type, payload) {
   const snapshot = await boardSnapshot();
   const loads = [];
   const notes = [];
+  const boardErrors = [];
+  const take = (result) => {
+    if (!result) return;
+    if (result.error) {
+      boardErrors.push(String(result.error));
+      notes.push(String(result.error));
+      return;
+    }
+    if (Array.isArray(result.loads)) loads.push(...result.loads);
+    if (result.note) notes.push(result.note);
+  };
   const wantTt = !payload || !Array.isArray(payload.boards) || payload.boards.includes("truckertools");
   const wantTs = !payload || !Array.isArray(payload.boards) || payload.boards.includes("trucksmarter");
   const wantDat = !payload || !Array.isArray(payload.boards) || payload.boards.includes("dat");
@@ -155,8 +168,7 @@ async function collectFromBoards(type, payload) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
       const result = await scoutBoardTab(tab, type, payload || {}, "Trucker Tools");
-      if (result && Array.isArray(result.loads)) loads.push(...result.loads);
-      if (result && result.note) notes.push(result.note);
+      take(result);
       break;
     }
   } else if (wantTt && snapshot.truckerToolsOpen) {
@@ -166,8 +178,7 @@ async function collectFromBoards(type, payload) {
       const result = await scoutBoardTab(tab, type, payload || {}, "Trucker Tools");
       if (!result) continue;
       asked = true;
-      if (Array.isArray(result.loads)) loads.push(...result.loads);
-      if (result.note) notes.push(result.note);
+      take(result);
       break;
     }
     if (!asked) notes.push("Trucker Tools is open, but the tab did not answer. Reload the Trucker Tools tab and try again.");
@@ -185,8 +196,7 @@ async function collectFromBoards(type, payload) {
         await sleep(1200);
         result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter");
       }
-      if (result && Array.isArray(result.loads)) loads.push(...result.loads);
-      if (result && result.note) notes.push(result.note);
+      take(result);
       break;
     }
   } else if (wantTs && snapshot.truckSmarterOpen) {
@@ -196,8 +206,7 @@ async function collectFromBoards(type, payload) {
       const result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter");
       if (!result) continue;
       asked = true;
-      if (Array.isArray(result.loads)) loads.push(...result.loads);
-      if (result.note) notes.push(result.note);
+      take(result);
       break;
     }
     if (!asked) notes.push("TruckSmarter is open, but the tab did not answer. Reload the TruckSmarter tab and try again.");
@@ -211,8 +220,7 @@ async function collectFromBoards(type, payload) {
       const status = await sendTab(tab.id, { type: "GET_STATUS" });
       if (!status || !status.live) continue;
       const result = await scoutBoardTab(tab, type, payload || {}, "DAT One");
-      if (result && Array.isArray(result.loads)) loads.push(...result.loads);
-      if (result && result.note) notes.push(result.note);
+      take(result);
       break;
     }
   } else if (wantDat && snapshot.datOpen) {
@@ -229,8 +237,7 @@ async function collectFromBoards(type, payload) {
         continue;
       }
       asked = true;
-      if (Array.isArray(result.loads)) loads.push(...result.loads);
-      if (result.note) notes.push(result.note);
+      take(result);
       break;
     }
     if (!asked) notes.push(snapshot.datNote || "DAT One is open, but this tab is not signed in on Search Loads.");
@@ -238,7 +245,7 @@ async function collectFromBoards(type, payload) {
     notes.push(snapshot.datNote);
   }
 
-  return { loads, notes, status: snapshot };
+  return { loads, notes, boardErrors, status: snapshot };
 }
 
 const STORE_KEY = "hauldeskLatestLoads";
@@ -254,13 +261,16 @@ async function deliverToHauldesk(payload) {
 }
 
 async function pushBoardLoads(message) {
-  const loads = Array.isArray(message.loads) ? message.loads : [];
+  const failed = Boolean(message.error) || / error: /i.test(String(message.note || ""));
+  const loads = failed ? [] : (Array.isArray(message.loads) ? message.loads : []);
   const note = message.meta && message.meta.note
     ? message.meta.note
     : message.note || "";
   const payload = {
     loads,
     notes: note ? [note] : [],
+    boardErrors: failed && note ? [note] : [],
+    error: failed ? note : "",
     reason: message.reason || "scout",
     requestId: message.requestId || "",
     board: message.board || "truckertools",
@@ -310,6 +320,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const delivered = await deliverToHauldesk({
         loads: result.loads,
         notes: result.notes,
+        boardErrors: result.boardErrors || [],
         reason: "scout",
         requestId,
         status: result.status,
@@ -352,6 +363,61 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 });
+
+async function injectBoardScripts(tab) {
+  if (!tab || !tab.id || !tab.url) return;
+  const url = tab.url;
+  const steps = [];
+  if (isHauldeskUrl(url)) {
+    steps.push({ files: ["hauldesk-gate.js"], world: "MAIN" });
+    steps.push({ files: ["hauldesk-bridge.js"] });
+  }
+  if (isTtUrl(url)) {
+    steps.push({ files: ["page-hook-truckertools.js"], world: "MAIN" });
+    steps.push({ files: ["city-coords.js", "board-shared.js", "board-truckertools.js"] });
+  }
+  if (isTsUrl(url)) {
+    steps.push({ files: ["page-hook-trucksmarter.js"], world: "MAIN" });
+    steps.push({ files: ["city-coords.js", "board-shared.js", "board-trucksmarter.js"] });
+  }
+  if (isDatAppUrl(url) || /^https:\/\/login\.dat\.com\//.test(url)) {
+    if (isDatAppUrl(url)) steps.push({ files: ["page-hook-datone.js"], world: "MAIN" });
+    steps.push({ files: ["city-coords.js", "board-shared.js", "board-datone.js"] });
+  }
+  for (const step of steps) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: step.files,
+        world: step.world || "ISOLATED",
+      });
+    } catch {
+      // Restricted pages and discarded tabs cannot be injected.
+    }
+  }
+}
+
+async function reconnectOpenTabs() {
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (!tab.id || !tab.url) continue;
+    if (!isHauldeskUrl(tab.url) && !isTtUrl(tab.url) && !isTsUrl(tab.url) && !isDatUrl(tab.url)) continue;
+    await injectBoardScripts(tab);
+  }
+  const snapshot = await boardSnapshot();
+  const hauldeskTabs = await queryTabs(isHauldeskUrl);
+  for (const tab of hauldeskTabs) {
+    await sendTab(tab.id, { type: "HAULDESK_BOARD_STATUS", payload: snapshot });
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  reconnectOpenTabs().catch(() => undefined);
+});
+chrome.runtime.onStartup.addListener(() => {
+  reconnectOpenTabs().catch(() => undefined);
+});
+reconnectOpenTabs().catch(() => undefined);
 
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (!changeInfo.status && !changeInfo.url) return;

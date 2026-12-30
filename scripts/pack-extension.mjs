@@ -5,7 +5,10 @@ const root = path.join(process.cwd(), "extensions", "hauldesk-chrome-extension")
 const required = [
   "manifest.json",
   "background.js",
+  "hauldesk-gate.js",
   "hauldesk-bridge.js",
+  "board-shared.js",
+  "city-coords.js",
   "board-truckertools.js",
   "board-trucksmarter.js",
   "board-datone.js",

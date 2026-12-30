@@ -15,6 +15,7 @@ export type ExtensionBoardStatus = {
 export type ExtensionLoadPayload = {
   loads?: unknown[];
   notes?: string[];
+  boardErrors?: string[];
   reason?: string;
   error?: string;
   requestId?: string;
@@ -65,6 +66,11 @@ export function equipmentLabelsForBoards(codes: string[]) {
   };
 }
 
+function staleCompanionReply(payload: { error?: string; notes?: string[] } | undefined) {
+  const text = [payload?.error, ...(Array.isArray(payload?.notes) ? payload.notes : [])].filter(Boolean).join(" ");
+  return /Companion was reloaded|Refresh this HaulDesk tab|Extension context invalidated/i.test(text);
+}
+
 function requestBridge<T>(type: string, payload: Record<string, unknown>, responseType: string, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
@@ -74,9 +80,11 @@ function requestBridge<T>(type: string, payload: Record<string, unknown>, respon
     function onMessage(event: MessageEvent) {
       if (event.source !== window || !event.data || event.data.source !== "hauldesk-bridge") return;
       if (event.data.type !== responseType) return;
+      const body = (event.data.payload || {}) as T & { error?: string; notes?: string[] };
+      if (staleCompanionReply(body)) return;
       window.clearTimeout(timer);
       window.removeEventListener("message", onMessage);
-      resolve((event.data.payload || {}) as T);
+      resolve(body);
     }
     window.addEventListener("message", onMessage);
     window.postMessage({ source: "hauldesk-page", type, payload }, window.location.origin);
@@ -98,6 +106,7 @@ export function requestExtensionScout(payload: Record<string, unknown>, onProgre
       if (event.source !== window || !event.data || event.data.source !== "hauldesk-bridge") return;
       if (event.data.type !== "HAULDESK_EXTENSION_LOADS") return;
       const body = (event.data.payload || {}) as ExtensionLoadPayload & { progress?: boolean };
+      if (staleCompanionReply(body)) return;
       if (body.requestId && body.requestId !== requestId) return;
       if (body.reason === "sync") return;
       if (body.progress || body.board) {

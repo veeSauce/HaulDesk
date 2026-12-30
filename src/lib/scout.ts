@@ -844,17 +844,15 @@ export async function scoutLoads(options: {
       lengthFt,
       searchBackHours,
       reference: new Date(),
-    }).filter((load) => {
-      if (boardLoad(load)) return true;
-      return loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap);
-    });
+    }).filter((load) => loadPassesEquipmentFilter(load, selectedEquipment, equipmentMode, weightCap));
     const dated = destination
-      ? (() => {
-          const preferred = applyDestinationPreference(filtered, truck, destination, destDeadhead).loads;
-          const kept = new Set(preferred.map((load) => load.id));
-          const boardLoads = filtered.filter((load) => boardLoad(load) && !kept.has(load.id));
-          return [...preferred, ...boardLoads];
-        })()
+      ? applyDestinationPreference(filtered, truck, destination, destDeadhead).loads.filter((load) => {
+          if (!boardLoad(load)) return true;
+          const destMiles = load.destDeadheadMiles ?? load.destMatch?.milesFromTarget ?? null;
+          if (destDeadhead && destMiles != null && destMiles > destDeadhead + 50) return false;
+          if (destDeadhead && destMiles == null && !load.destMatch) return false;
+          return true;
+        })
       : filtered;
     const sources = [...fallback.statuses, coverageStatus].map((status) => {
       const matched = dated.filter((load) => {

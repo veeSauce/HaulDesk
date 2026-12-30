@@ -1,6 +1,9 @@
 (() => {
-  if (document.documentElement.dataset.hauldeskTtBoard === "1") return;
-  document.documentElement.dataset.hauldeskTtBoard = "1";
+  const shared = globalThis.HaulDeskBoard;
+  if (!shared || !shared.claim("hauldeskTtBoard")) {
+    return;
+  }
+  document.documentElement.dataset.hauldeskTtBoard = shared.version;
   const SOURCE = "Trucker Tools";
   const LOADS_URL = "https://bookaload.truckertools.com/loads";
   let lastBodies = [];
@@ -25,7 +28,6 @@
     const parsed = loadsFromBodies([event.data.body]);
     if (parsed.length) {
       cachedLoads = parsed;
-      if (scoutArmed) pushLoads(parsed, activeRequestId, "network");
     }
   });
 
@@ -118,31 +120,25 @@
       if (!raw) return false;
       const root = JSON.parse(raw);
       const profile = typeof root.Profile === "string" ? JSON.parse(root.Profile) : root.Profile;
-      return Boolean(profile && profile.profileData);
+      const data = profile && profile.profileData;
+      if (!data || typeof data !== "object") return false;
+      return Boolean(data.id || data.email || data.mcNumber || data.dotNumber || data.companyName || data.carrierId);
     } catch {
       return false;
     }
   }
 
-  function authenticatedUi() {
-    if (controls().some((el) => visible(el) && /log\s*out|sign\s*out/i.test(controlLabel(el)))) return true;
-    if (controls().some((el) => visible(el) && /^(my loads|booked|quotes|account|profile)$/i.test(controlLabel(el)))) return true;
-    if (loadsBoardVisible() || carrierSessionPresent()) return true;
-    const header = document.querySelector('[data-tut="reactour_DrawerMenue"], header, nav');
-    const headerText = header ? (header.textContent || "") : "";
-    return /\bMC[#\s-]*\d{4,8}\b/i.test(headerText);
-  }
-
   function signedIn() {
-    if (loginRoute() || passwordVisible()) return false;
-    if (authKeyPresent() || authenticatedUi()) return true;
-    if (loginControlVisible() || loginPromptPresent()) return false;
-    return /(^|\.)bookaload\.truckertools\.com$/i.test(location.hostname) && !passwordVisible();
+    if (loginRoute() || passwordVisible() || loginPromptPresent()) return false;
+    if (authKeyPresent() || carrierSessionPresent()) return true;
+    if (controls().some((el) => visible(el) && /log\s*out|sign\s*out/i.test(controlLabel(el)))) return true;
+    if (loginControlVisible()) return false;
+    return false;
   }
 
   function loginBlocked() {
-    if (loadsBoardVisible() || carrierSessionPresent()) return false;
-    return loginRoute() || passwordVisible() || (!signedIn() && (loginControlVisible() || loginPromptPresent()));
+    if (signedIn()) return false;
+    return loginRoute() || passwordVisible() || loginControlVisible() || loginPromptPresent() || loadsBoardVisible();
   }
 
   function status() {
@@ -207,9 +203,7 @@
   }
 
   function money(value) {
-    if (value == null || value === "") return null;
-    const n = Number(String(value).replace(/[^0-9.]/g, ""));
-    return Number.isFinite(n) && n > 0 ? n : null;
+    return shared.parseMoney(value, false);
   }
 
   function num(value) {
@@ -318,11 +312,11 @@
     const broker = asRecord(row.broker);
     const id = textField(row, ["loadId", "id", "loadNumber"]) || `${origin.city}-${dest.city}`;
     const pickup = (origin.when || textField(row, ["pickupTimeUTC"])).slice(0, 10);
-    const rate = money(row.bookItNowRate) ?? money(row.rate) ?? money(row.postedRate) ?? money(asRecord(row.fullLoadDetails).bookItNowRate);
+    const rate = shared.rateFromRow(row);
     const weight = num(row.weight) ?? num(row.weightLbs) ?? num(asRecord(row.fullLoadDetails).weight);
     const miles = num(row.miles) ?? num(row.loadedMiles) ?? num(asRecord(row.fullLoadDetails).miles);
     const length = num(row.length) ?? num(row.lengthFt);
-    const rpm = rate && miles ? Math.round((rate / miles) * 100) / 100 : null;
+    const rpm = shared.rpmFromRecord(row) ?? (rate && miles ? Math.round((rate / miles) * 100) / 100 : null);
     return {
       id: `tt-${id}`,
       source: SOURCE,
@@ -365,7 +359,7 @@
       collectLoadRows(payload, rows, 0);
       for (const row of rows) {
         const load = normalizeSearchLoad(row);
-        if (!load || seen.has(load.id)) continue;
+        if (!load || !shared.validLoad(load) || seen.has(load.id)) continue;
         seen.add(load.id);
         loads.push(load);
       }
@@ -391,10 +385,11 @@
     const loads = [];
     const seen = new Set();
     const pattern = /([A-Za-z .'-]+),\s*([A-Za-z]{2}|[A-Za-z][A-Za-z ]{2,20})[\s\S]{0,420}?([A-Za-z .'-]+),\s*([A-Za-z]{2}|[A-Za-z][A-Za-z ]{2,20})/;
-    const cards = [...document.querySelectorAll("tr, article, li, div")]
+    const cards = [...document.querySelectorAll("table tbody tr, article, li, [data-load-id], div")]
       .filter(visible)
+      .filter((card) => !shared.inChrome(card))
       .map((card) => ({ card, text: (card.innerText || "").replace(/\s+/g, " ").trim() }))
-      .filter((item) => item.text.length >= 24 && item.text.length <= 1800 && !/enter address|show advanced search|equipment type/i.test(item.text) && pattern.test(item.text) && /book it now|book now|make offer|quote|reloads|\bstops?\b|broker|@|\(\d{3}\)|\d{3}[-.\s]\d{3}[-.\s]\d{4}/i.test(item.text))
+      .filter((item) => shared.resultRowText(item.text) && pattern.test(item.text) && /book it now|book now|make offer|quote|reloads|\bstops?\b|broker|@|\(\d{3}\)|\d{3}[-.\s]\d{3}[-.\s]\d{4}/i.test(item.text))
       .sort((a, b) => a.text.length - b.text.length);
     for (const { card, text } of cards) {
       const match = text.match(pattern);
@@ -402,9 +397,12 @@
       if (!/,\s*[A-Z]{2}\b/.test(text)) continue;
       const origin = placeParts(`${match[1]}, ${match[2]}`);
       const dest = placeParts(`${match[3]}, ${match[4]}`);
-      if (!origin.city || !dest.city || !origin.state || !dest.state) continue;
-      const rateMatch = text.match(/\$\s*([\d,]+(?:\.\d+)?)/);
-      const milesMatch = text.match(/([\d,]+)\s*(?:mi|miles)\b/i);
+      if (!shared.validCity(origin.city, origin.state) || !shared.validCity(dest.city, dest.state)) continue;
+      const postedFromText = shared.rateFromText(text);
+      const milesFromText = shared.milesFromText(text);
+      const rpmFromText = shared.rpmFromText(text);
+      const rateMatch = postedFromText ? [null, String(postedFromText)] : null;
+      const milesMatch = milesFromText ? [null, String(milesFromText)] : text.match(/([\d,]+)\s*(?:mi|miles)\b/i);
       const weightMatch = text.match(/([\d,]+)\s*lbs/i);
       const lengthMatch = text.match(/([\d.]+)\s*ft\b/i);
       const rpmMatch = text.match(/\$?\s*([\d.]+)\s*\/\s*mi/i);
@@ -416,8 +414,23 @@
       const id = `${origin.city}-${origin.state}-${dest.city}-${dest.state}-${rateMatch ? rateMatch[1] : "na"}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      const postedRate = rateMatch ? money(rateMatch[1]) : null;
+      const postedRate = postedFromText;
       const miles = milesMatch ? num(milesMatch[1]) : null;
+      const candidate = {
+        originCity: origin.city,
+        originState: origin.state,
+        destCity: dest.city,
+        destState: dest.state,
+        postedRate,
+        loadedMiles: miles,
+        weightLbs: weightMatch ? num(weightMatch[1]) : null,
+        pickupDate: dateMatch ? dateMatch[0] : "",
+        broker: "Trucker Tools posting",
+        brokerPhone: phoneMatch ? phoneMatch[0] : "",
+        brokerMc: mcMatch ? mcMatch[1] : "",
+        equipment: equipmentMatch ? equipmentMatch[1] : "Van",
+      };
+      if (!shared.validLoad(candidate)) continue;
       loads.push({
         id: `tt-${id}`,
         source: SOURCE,
@@ -439,7 +452,7 @@
         loadedMilesBasis: miles ? "posted by Trucker Tools" : "",
         postedRate,
         rateNote: postedRate ? "Posted" : "No rate posted",
-        loadedRpm: rpmMatch ? num(rpmMatch[1]) : postedRate && miles ? Math.round((postedRate / miles) * 100) / 100 : null,
+        loadedRpm: rpmFromText ?? (rpmMatch ? num(rpmMatch[1]) : postedRate && miles ? Math.round((postedRate / miles) * 100) / 100 : null),
         broker: "Trucker Tools posting",
         brokerEmail: extractEmail(text),
         brokerPhone: phoneMatch ? phoneMatch[0] : "",
@@ -709,19 +722,45 @@
     return Boolean(startOk && endOk);
   }
 
-  function capturedLoads() {
-    const network = loadsFromBodies(lastBodies);
-    const dom = loadsFromDom();
-    const loads = network.length ? network : (cachedLoads.length ? cachedLoads : dom);
+  function mergeDomRates(loads, domLoads) {
+    if (!loads.length || !domLoads.length) return loads;
+    return loads.map((load) => {
+      const match = domLoads.find((item) => item.originCity === load.originCity && item.originState === load.originState && item.destCity === load.destCity && item.destState === load.destState);
+      if (!match) return load;
+      const postedRate = load.postedRate || match.postedRate || null;
+      const loadedMiles = load.loadedMiles || match.loadedMiles || null;
+      return {
+        ...load,
+        postedRate,
+        loadedMiles,
+        loadedRpm: load.loadedRpm || match.loadedRpm || (postedRate && loadedMiles ? Math.round((postedRate / loadedMiles) * 100) / 100 : null),
+        rateNote: postedRate ? "Posted" : load.rateNote,
+        brokerEmail: load.brokerEmail || match.brokerEmail || "",
+        brokerPhone: load.brokerPhone || match.brokerPhone || "",
+        brokerMc: load.brokerMc || match.brokerMc || "",
+      };
+    });
+  }
+
+  function capturedLoads(filters) {
+    const network = loadsFromBodies(lastBodies).filter((load) => shared.validLoad(load));
+    const dom = loadsFromDom().filter((load) => shared.validLoad(load));
+    const cached = cachedLoads.filter((load) => shared.validLoad(load));
+    const base = network.length ? mergeDomRates(network, dom) : (cached.length ? cached : dom);
+    const accepted = shared.acceptLoads(base, filters || {});
+    const loads = accepted.kept;
     const urls = [...new Set(lastBodies.map((entry) => entry && entry.url).filter(Boolean))].slice(0, 6);
     lastCapture = {
       capturedVia: network.length ? "network" : loads.length ? "dom" : "none",
       rawCount: loads.length,
       urls,
       rowCount: dom.length,
+      outsideLane: accepted.rejectedOutsideLane,
       note: loads.length
         ? ""
-        : `No loads parsed. API responses: ${urls.join(", ") || "none"}. Visible rows: ${dom.length}.`,
+        : accepted.rejectedOutsideLane
+          ? "Parsed loads were outside the requested Origin/Destination radius."
+          : `No loads parsed. API responses: ${urls.join(", ") || "none"}. Visible rows: ${dom.length}.`,
     };
     return loads;
   }
@@ -811,7 +850,8 @@
       }
       window.addEventListener("message", onMessage);
       window.postMessage({
-        source: "hauldesk-tt-board",
+        source: "hauldesk-tt-replay",
+        hookVersion: "1.0.11",
         type,
         requestId,
         filters: filters || {},
@@ -820,7 +860,6 @@
   }
 
   async function replayCapturedSearch(filters) {
-    if (filters && filters.focusedRetry) return null;
     const status = await askPage("TT_TEMPLATE_STATUS", "TT_TEMPLATE_STATUS", filters, 400);
     if (!status || !status.ready) return null;
     return askPage("TT_REPLAY_SEARCH", "TT_REPLAY_RESULT", filters, 12000);
@@ -849,17 +888,27 @@
       location.assign(LOADS_URL);
       await sleep(2500);
     }
+    if (filters.origin && !shared.coordsReady(filters, "origin")) {
+      const failed = shared.fail("Trucker Tools", `could not locate Origin "${filters.origin}"`);
+      pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+      return failed;
+    }
+    if (filters.destination && !shared.coordsReady(filters, "destination")) {
+      const failed = shared.fail("Trucker Tools", `could not locate Destination "${filters.destination}"`);
+      pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+      return failed;
+    }
     const replay = await replayCapturedSearch(filters || {});
     if (replay && replay.ok && typeof replay.body === "string") {
       lastBodies = [{ url: String(replay.url || ""), body: replay.body }];
-      const loads = loadsFromBodies(lastBodies);
-      lastCapture = {
-        capturedVia: "network",
-        rawCount: loads.length,
-        urls: [String(replay.url || "")].filter(Boolean),
-        rowCount: loadsFromDom().length,
-        note: "",
-      };
+      lastSearchRequest = null;
+      try { lastSearchRequest = replay.requestBody ? JSON.parse(replay.requestBody) : null; } catch { lastSearchRequest = null; }
+      const loads = capturedLoads(filters || {});
+      if (lastCapture.outsideLane) {
+        const failed = shared.fail("Trucker Tools", "search replay returned loads outside the requested lane");
+        pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+        return failed;
+      }
       const note = captureNote(loads, "Trucker Tools search replayed in the background tab.");
       pushLoads(loads, String(filters.requestId || ""), "network", "scout", note);
       return { loads, meta: lastCapture, note };
@@ -880,12 +929,15 @@
         note: "Trucker Tools autocomplete did not open in the background tab.",
       };
     }
-    if (!originFilled) notes.push("Origin could not be filled on Trucker Tools.");
+    if (!originFilled) {
+      const failed = shared.fail("Trucker Tools", `could not select Origin "${filters.origin}"`);
+      pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+      return failed;
+    }
     await sleep(400);
     let destinationFilled = true;
     if (filters.destination) {
       destinationFilled = await fillPlace("destination", filters.destination);
-      if (!destinationFilled) notes.push("Destination could not be filled on Trucker Tools.");
       await sleep(400);
     }
     if ((!originFilled || !destinationFilled) && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
@@ -895,16 +947,29 @@
         note: "Trucker Tools autocomplete did not open in the background tab.",
       };
     }
+    if (filters.destination && !destinationFilled) {
+      const failed = shared.fail("Trucker Tools", `could not select Destination "${filters.destination}"`);
+      pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+      return failed;
+    }
     if (filters.dateStart || filters.dateEnd) {
       const dated = await setDateRange(filters.dateStart || filters.dateEnd, filters.dateEnd || filters.dateStart);
-      if (!dated) notes.push("Trucker Tools date range stayed at the board default.");
+      if (!dated) {
+        const failed = shared.fail("Trucker Tools", "could not apply the pickup date range");
+        pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+        return failed;
+      }
       await sleep(400);
     }
     const labels = equipmentLabels(filters);
     await clearEquipment();
     if (labels.length) {
       for (const label of labels) {
-        if (!(await chooseEquipment(label))) notes.push(`Trucker Tools equipment ${label} was not selected.`);
+        if (!(await chooseEquipment(label))) {
+          const failed = shared.fail("Trucker Tools", `could not select equipment "${label}"`);
+          pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
+          return failed;
+        }
         await sleep(300);
       }
     }
@@ -927,15 +992,29 @@
     const previousCount = 0;
     const searched = clickNamed("^\\s*search\\s*$");
     if (searched) noteSearchClicked(filters);
-    if (!searched) notes.push("Trucker Tools Search was not found.");
+    if (!searched) {
+      scoutArmed = false;
+      const failed = shared.fail("Trucker Tools", "Search was not found");
+      pushLoads([], activeRequestId, "none", "scout", failed.note);
+      return failed;
+    }
     await waitForLoads(previousCount);
-    const loads = capturedLoads();
+    const loads = capturedLoads(filters || {});
     const check = searchCheck();
     const mismatch = filterMismatch(filters, check);
-    if (mismatch) notes.push(mismatch);
-    const note = captureNote(loads, notes.join(" "));
-    pushLoads(loads, activeRequestId, lastCapture.capturedVia);
     scoutArmed = false;
+    if (mismatch || lastCapture.outsideLane) {
+      const failed = shared.fail("Trucker Tools", mismatch ? mismatch.replace(/^Trucker Tools search did not apply /, "could not apply ") : "results were outside the requested lane");
+      pushLoads([], activeRequestId, "none", "scout", failed.note);
+      return failed;
+    }
+    if (!loads.length && !loadsFromBodies(lastBodies).length && !loadsFromDom().length) {
+      const note = captureNote(loads, notes.join(" "));
+      pushLoads(loads, activeRequestId, lastCapture.capturedVia, "scout", note);
+      return { loads, searchCheck: check, meta: lastCapture, note };
+    }
+    const note = captureNote(loads, notes.join(" "));
+    pushLoads(loads, activeRequestId, lastCapture.capturedVia, "scout", note);
     return {
       loads,
       searchCheck: check,
@@ -953,7 +1032,7 @@
           : "Trucker Tools is not signed in, so visible loads were not synced.",
       };
     }
-    const loads = capturedLoads();
+    const loads = capturedLoads({});
     const note = loads.length ? captureNote(loads, "") : "Trucker Tools: 0 live loads synced. No visible loads were found.";
     pushLoads(loads, "", lastCapture.capturedVia, "sync", note);
     return {
@@ -970,7 +1049,7 @@
       return;
     }
     if (message.type === "HAULDESK_SCOUT_REQUEST") {
-      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse({ loads: [], note: error instanceof Error ? error.message : "Trucker Tools scout failed." }));
+      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse(shared.fail("Trucker Tools", error instanceof Error ? error.message : "scout failed")));
       return true;
     }
     if (message.type === "SYNC_VISIBLE_LOADS") {

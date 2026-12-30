@@ -254,6 +254,7 @@ export function AppShell() {
   const [datCode, setDatCode] = useState("");
   const [datToast, setDatToast] = useState("");
   const [extensionSyncNote, setExtensionSyncNote] = useState("");
+  const [scoutBoardErrors, setScoutBoardErrors] = useState<string[]>([]);
   const [ttOpen, setTtOpen] = useState(false);
   const [tsOpen, setTsOpen] = useState(false);
   const [tsTab, setTsTab] = useState<"signin" | "register">("signin");
@@ -683,6 +684,7 @@ export function AppShell() {
     scoutRequestRef.current += 1;
     setScout(null);
     setExtensionSyncNote("");
+    setScoutBoardErrors([]);
     setOrigin("");
     setMaxDeadhead("");
     setPreferredDest("");
@@ -741,6 +743,7 @@ export function AppShell() {
       extensionStatusRef.current?.truckSmarterOpen || extensionStatusRef.current?.truckSmarterLive ? "TruckSmarter" : "",
       extensionStatusRef.current?.datOpen || extensionStatusRef.current?.datLive ? "DAT One" : "",
     ].filter(Boolean);
+    setScoutBoardErrors([]);
     setExtensionSyncNote(`Scouting free boards${boardNames.length ? ` + ${boardNames.join(" + ")}` : ""}…`);
     try {
     if (extensionConnectedRef.current) {
@@ -767,6 +770,11 @@ export function AppShell() {
           });
           const synced = Array.isArray(result.loads) ? result.loads : [];
           const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
+          const boardErrors = [
+            ...(Array.isArray(result.boardErrors) ? result.boardErrors : []),
+            ...notes.filter((note) => / error: /i.test(String(note))),
+          ].map(String).filter((note, index, all) => note && all.indexOf(note) === index);
+          setScoutBoardErrors(boardErrors);
           const sources = extensionSourcesToReplace(synced, notes, boards);
           const ttCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
           const tsCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "TruckSmarter").length;
@@ -1009,7 +1017,11 @@ export function AppShell() {
         setExtensionConnected(true);
         requestExtensionStatus().then(applyStatus).catch(() => undefined);
       }
-      if (event.data.type === "HAULDESK_BOARD_STATUS") applyStatus(event.data.payload || {});
+      if (event.data.type === "HAULDESK_BOARD_STATUS") {
+        const status = event.data.payload || {};
+        if (/Companion was reloaded|Refresh this HaulDesk tab|Extension context invalidated/i.test(String(status.error || ""))) return;
+        applyStatus(status);
+      }
       if (event.data.type === "HAULDESK_EXTENSION_LOADS") {
         const payload = event.data.payload || {};
         if (scoutHoldEmptyRef.current) return;
@@ -1030,6 +1042,11 @@ export function AppShell() {
         const ttCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
         const tsCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "TruckSmarter").length;
         const syncNotes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean) : [];
+        const pushedErrors = [
+          ...(Array.isArray(payload.boardErrors) ? payload.boardErrors : []),
+          ...syncNotes.filter((note: string) => / error: /i.test(String(note))),
+        ].map(String).filter(Boolean);
+        if (pushedErrors.length) setScoutBoardErrors((current) => [...current, ...pushedErrors.filter((note) => !current.includes(note))]);
         const sources = extensionSourcesToReplace(loads, syncNotes.map(String), [], payload.board || "");
         const ttNote = syncNotes.find((note: string) => /trucker tools/i.test(String(note)))
           || (payload.board === "truckertools" || ttCount ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
@@ -1495,6 +1512,11 @@ export function AppShell() {
                   </div>
                 </div>
                 {extensionSyncNote ? <p className="small scout-status" role="status" aria-live="polite" style={{ margin: 0 }}>{extensionSyncNote}</p> : null}
+                {scoutBoardErrors.length ? (
+                  <div className="scout-board-errors" role="alert">
+                    {scoutBoardErrors.map((note) => <p key={note}>{note}</p>)}
+                  </div>
+                ) : null}
                 <div className="dat-search-bar">
                   <label className="field">
                     <span>Origin</span>
@@ -1814,7 +1836,7 @@ export function AppShell() {
                               <span className="cargo-detail" key={line} title={line}>{line}</span>
                             ))}
                           </td>
-                          <td>{load.postedRate ? `$${load.postedRate}` : load.rateNote}</td>
+                          <td>{load.postedRate ? `$${Math.round(load.postedRate).toLocaleString("en-US")}` : load.rateNote}</td>
                           <td>{load.allInRpm != null ? `$${load.allInRpm.toFixed(2)}` : "—"}</td>
                           <td>{load.deadheadMiles ?? "—"}</td>
                           <td>{load.destDeadheadMiles ?? load.destMatch?.milesFromTarget ?? "—"}</td>

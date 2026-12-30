@@ -1,8 +1,26 @@
 (() => {
-  if (window.__hauldeskTtHook) return;
+  const VERSION = "1.0.11";
+  const REVISION = "capture";
+  const STORE = "hauldeskTtLastSearch";
+  if (window.__hauldeskTtHookVersion === VERSION && window.__hauldeskTtHookRevision === REVISION) return;
+  if (typeof window.__hauldeskTtOrigFetch === "function") window.fetch = window.__hauldeskTtOrigFetch;
+  if (window.__hauldeskTtOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTtOrigOpen;
+  if (window.__hauldeskTtOrigSend) XMLHttpRequest.prototype.send = window.__hauldeskTtOrigSend;
+  if (window.__hauldeskTtOrigHeader) XMLHttpRequest.prototype.setRequestHeader = window.__hauldeskTtOrigHeader;
+  window.__hauldeskTtHookVersion = VERSION;
+  window.__hauldeskTtHookRevision = REVISION;
   window.__hauldeskTtHook = true;
+  window.__hauldeskExtVersion = VERSION;
   const originalFetch = window.fetch;
+  window.__hauldeskTtOrigFetch = originalFetch;
   let lastSearch = null;
+  try {
+    const saved = sessionStorage.getItem(STORE);
+    const parsed = saved ? JSON.parse(saved) : null;
+    if (parsed && typeof parsed.body === "string" && parsed.body[0] === "{") lastSearch = parsed;
+  } catch {
+    lastSearch = null;
+  }
 
   function hostAllowed(url) {
     try {
@@ -69,10 +87,14 @@
       headers: headerObject(headers),
       body,
     };
+    try { sessionStorage.setItem(STORE, JSON.stringify(lastSearch)); } catch { /* private mode */ }
   }
 
   function requestBody(input, init) {
     if (init && typeof init.body === "string") return Promise.resolve(init.body);
+    if (init && init.body && typeof init.body === "object" && typeof init.body.clone !== "function") {
+      try { return Promise.resolve(JSON.stringify(init.body)); } catch { return Promise.resolve(""); }
+    }
     if (input && typeof input === "object" && typeof input.clone === "function") {
       return input.clone().text().catch(() => "");
     }
@@ -113,6 +135,9 @@
   const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
   const originalSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+  window.__hauldeskTtOrigOpen = originalOpen;
+  window.__hauldeskTtOrigSend = originalSend;
+  window.__hauldeskTtOrigHeader = originalSetHeader;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
     this.__hauldeskUrl = String(url || "");
     this.__hauldeskMethod = String(method || "GET");
@@ -179,6 +204,10 @@
     } else {
       delete body.destination;
     }
+    const originGeo = body.origin && body.origin.geolocation ? body.origin.geolocation : null;
+    if (filters.origin && (!originGeo || Math.abs(Number(originGeo.latitude) - Number(filters.originLat)) > 0.05 || Math.abs(Number(originGeo.longitude) - Number(filters.originLon)) > 0.05)) return null;
+    const destGeo = body.destination && body.destination.geolocation ? body.destination.geolocation : null;
+    if (filters.destination && (!destGeo || Math.abs(Number(destGeo.latitude) - Number(filters.destLat)) > 0.05 || Math.abs(Number(destGeo.longitude) - Number(filters.destLon)) > 0.05)) return null;
     if (filters.dateStart || filters.dateEnd) {
       body.pickupDateTime = { from: filters.dateStart || filters.dateEnd, to: filters.dateEnd || filters.dateStart };
     }
@@ -192,7 +221,7 @@
   }
 
   window.addEventListener("message", (event) => {
-    if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-board") return;
+    if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-replay" || event.data.hookVersion !== VERSION) return;
     if (event.data.type === "TT_TEMPLATE_STATUS") {
       window.postMessage({
         source: "hauldesk-tt-page",
@@ -232,6 +261,7 @@
         status: response.status,
         url: String(lastSearch.url || "").split("?")[0],
         body: text,
+        requestBody: JSON.stringify(body),
         reason: response.ok ? "" : `Trucker Tools search replay returned ${response.status}.`,
       }, window.location.origin);
     }).catch((error) => {
