@@ -1,7 +1,7 @@
 import { currentViewer } from "@/lib/viewer";
 import { playwrightAvailable } from "@/lib/playwright-engine/detect";
 import { captureFailureScreenshot, failureScreenshotAvailable } from "@/lib/playwright-engine/diagnostics";
-import { fillLoginForm, fillVerificationCode, readLoginSnapshot, waitForCode } from "@/lib/playwright-engine/login";
+import { fillLoginForm, fillVerificationCode, readLoginSnapshot, waitForCode, waitForLoginTransition } from "@/lib/playwright-engine/login";
 import { closeBoard, hostOf, launchBoard, saveBoardSession, savedSessionExists, currentHandle } from "@/lib/playwright-engine/runtime";
 import { connectionLabel, type BoardPhase } from "@/lib/playwright-engine/twofa";
 import {
@@ -179,16 +179,37 @@ export async function truckerToolsSessionStatus(): Promise<TruckerToolsPublic> {
   return status;
 }
 
+async function truckerToolsSignedIn(page: import("playwright").Page, snapshot: { href: string; challenge: boolean }) {
+  const token = await page.evaluate(() => Boolean(localStorage.getItem("token"))).catch(() => false);
+  return hostOf(snapshot.href) === "bookaload.truckertools.com" && token && !snapshot.challenge;
+}
+
 async function finishLogin(page: import("playwright").Page) {
-  let snapshot = await readLoginSnapshot(page);
+  let snapshot = await waitForLoginTransition(page, {
+    timeoutMs: 8000,
+    isSignedIn: (current) => truckerToolsSignedIn(page, current),
+  });
   if (snapshot.challenge) {
     setPhase("blocked", "Trucker Tools showed an anti-bot challenge. HaulDesk stopped and did not try to bypass it. No Trucker Tools loads were added.");
     await captureFailureScreenshot(page, "truckertools", state().note);
     await closeBoard("truckertools");
     return;
   }
+  if (await truckerToolsSignedIn(page, snapshot)) {
+    await saveBoardSession("truckertools");
+    state().loads = [];
+    setPhase("live", "Connected to Trucker Tools. The session is on standby until Scout Live Loads.");
+    return;
+  }
+  if (snapshot.loginFailure) {
+    setPhase("failed", "Trucker Tools rejected the email or password. No Trucker Tools loads were added.");
+    await captureFailureScreenshot(page, "truckertools", state().note);
+    await closeBoard("truckertools");
+    return;
+  }
   if (snapshot.twoFactor) {
     setPhase("needs_2fa", "Trucker Tools needs a verification code to finish signing in.", true);
+    await captureFailureScreenshot(page, "truckertools", state().note);
     const code = await waitForCode(state());
     if (!code) {
       setPhase("failed", "Trucker Tools verification timed out. No Trucker Tools loads were added.");
@@ -198,8 +219,11 @@ async function finishLogin(page: import("playwright").Page) {
     }
     setPhase("connecting", "Submitting the Trucker Tools verification code.");
     await fillVerificationCode(page, code);
-    snapshot = await readLoginSnapshot(page);
-    if (snapshot.twoFactor) {
+    snapshot = await waitForLoginTransition(page, {
+      timeoutMs: 15000,
+      isSignedIn: (current) => truckerToolsSignedIn(page, current),
+    });
+    if (snapshot.twoFactor && !(await truckerToolsSignedIn(page, snapshot))) {
       setPhase("failed", "Trucker Tools did not accept that verification code. Connect again to retry.");
       await captureFailureScreenshot(page, "truckertools", state().note);
       await closeBoard("truckertools");
@@ -209,8 +233,7 @@ async function finishLogin(page: import("playwright").Page) {
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
     snapshot = await readLoginSnapshot(page);
-    const token = await page.evaluate(() => Boolean(localStorage.getItem("token"))).catch(() => false);
-    if (hostOf(snapshot.href) === "bookaload.truckertools.com" && token) break;
+    if (await truckerToolsSignedIn(page, snapshot)) break;
     if (snapshot.loginFailure) break;
     await page.waitForTimeout(500);
   }
@@ -221,9 +244,7 @@ async function finishLogin(page: import("playwright").Page) {
     await closeBoard("truckertools");
     return;
   }
-  const token = await page.evaluate(() => Boolean(localStorage.getItem("token"))).catch(() => false);
-  const signedIn = hostOf(snapshot.href) === "bookaload.truckertools.com" && token && !snapshot.challenge;
-  if (!signedIn) {
+  if (!(await truckerToolsSignedIn(page, snapshot))) {
     setPhase("failed", "Trucker Tools login did not finish. No Trucker Tools loads were added.");
     await captureFailureScreenshot(page, "truckertools", state().note);
     await closeBoard("truckertools");

@@ -2,7 +2,7 @@ import { currentViewer } from "@/lib/viewer";
 import type { DatRawLoad } from "@/lib/dat";
 import { playwrightAvailable } from "@/lib/playwright-engine/detect";
 import { captureFailureScreenshot, failureScreenshotAvailable } from "@/lib/playwright-engine/diagnostics";
-import { fillLoginForm, fillVerificationCode, readLoginSnapshot, waitForCode } from "@/lib/playwright-engine/login";
+import { fillLoginForm, fillVerificationCode, readLoginSnapshot, waitForCode, waitForLoginTransition } from "@/lib/playwright-engine/login";
 import { closeBoard, currentHandle, hostOf, launchBoard, saveBoardSession, savedSessionExists } from "@/lib/playwright-engine/runtime";
 import { connectionLabel, type BoardPhase } from "@/lib/playwright-engine/twofa";
 import {
@@ -177,16 +177,36 @@ export async function datSessionStatus(): Promise<DatSessionPublic> {
   return status;
 }
 
+function datSignedIn(snapshot: { href: string; challenge: boolean; hasPassword: boolean }) {
+  return hostOf(snapshot.href) === "one.dat.com" && !snapshot.challenge && !snapshot.hasPassword;
+}
+
 async function finishLogin(page: import("playwright").Page) {
-  let snapshot = await readLoginSnapshot(page);
+  let snapshot = await waitForLoginTransition(page, {
+    timeoutMs: 8000,
+    isSignedIn: datSignedIn,
+  });
   if (snapshot.challenge) {
     setPhase("blocked", "DAT One showed an anti-bot challenge. HaulDesk stopped and did not try to bypass it. Live DAT loads were not added.");
     await captureFailureScreenshot(page, "dat", state().note);
     await closeBoard("dat");
     return;
   }
-  if (snapshot.twoFactor || /mfa|\/u\/mfa/i.test(snapshot.href)) {
+  if (datSignedIn(snapshot)) {
+    await saveBoardSession("dat");
+    state().loads = [];
+    setPhase("live", "Connected to DAT One. The session is on standby until Scout Live Loads.");
+    return;
+  }
+  if (snapshot.loginFailure) {
+    setPhase("failed", "DAT One rejected the email or password. Live DAT loads were not added.");
+    await captureFailureScreenshot(page, "dat", state().note);
+    await closeBoard("dat");
+    return;
+  }
+  if (snapshot.twoFactor) {
     setPhase("needs_2fa", "DAT One needs a verification code to finish signing in.", true);
+    await captureFailureScreenshot(page, "dat", state().note);
     const code = await waitForCode(state());
     if (!code) {
       setPhase("failed", "DAT One verification timed out. Live DAT loads were not added.");
@@ -196,8 +216,11 @@ async function finishLogin(page: import("playwright").Page) {
     }
     setPhase("connecting", "Submitting the DAT One verification code.");
     await fillVerificationCode(page, code);
-    snapshot = await readLoginSnapshot(page);
-    if (snapshot.twoFactor) {
+    snapshot = await waitForLoginTransition(page, {
+      timeoutMs: 8000,
+      isSignedIn: datSignedIn,
+    });
+    if (snapshot.twoFactor && !datSignedIn(snapshot)) {
       setPhase("failed", "DAT One did not accept that verification code. Connect again to retry.");
       await captureFailureScreenshot(page, "dat", state().note);
       await closeBoard("dat");
@@ -205,8 +228,13 @@ async function finishLogin(page: import("playwright").Page) {
     }
   }
   snapshot = await readLoginSnapshot(page);
-  const signedIn = hostOf(snapshot.href) === "one.dat.com" && !snapshot.challenge && !snapshot.hasPassword;
-  if (!signedIn) {
+  if (snapshot.loginFailure) {
+    setPhase("failed", "DAT One rejected the email or password. Live DAT loads were not added.");
+    await captureFailureScreenshot(page, "dat", state().note);
+    await closeBoard("dat");
+    return;
+  }
+  if (!datSignedIn(snapshot)) {
     setPhase("failed", "DAT One login did not finish. Live DAT loads were not added.");
     await captureFailureScreenshot(page, "dat", state().note);
     await closeBoard("dat");
