@@ -605,6 +605,11 @@ tr:hover td { background: color-mix(in srgb, var(--bg-soft) 70%, transparent); }
   border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--line));
 }
 
+.scout-status {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .scout-board-errors {
   display: grid;
   gap: 6px;

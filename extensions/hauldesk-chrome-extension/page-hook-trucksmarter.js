@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.11";
+  const VERSION = "1.0.12";
   if (window.__hauldeskTsHookVersion === VERSION) return;
   if (typeof window.__hauldeskTsOrigFetch === "function") window.fetch = window.__hauldeskTsOrigFetch;
   if (window.__hauldeskTsOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTsOrigOpen;
@@ -314,6 +314,28 @@
         requestId: event.data.requestId || "",
         ready: Boolean(lastSearch && lastSearch.body),
       }, window.location.origin);
+      return;
+    }
+    if (event.data.type === "TS_FILL_PLACE") {
+      const requestId = event.data.requestId || "";
+      const which = event.data.which === "destination" ? "destination" : "origin";
+      const finish = (result) => {
+        window.postMessage({
+          source: "hauldesk-ts-page",
+          type: "TS_FILL_PLACE_RESULT",
+          requestId,
+          ok: Boolean(result && result.ok),
+          reason: result && result.reason ? String(result.reason) : "",
+          value: result && result.value ? String(result.value) : "",
+        }, window.location.origin);
+      };
+      if (!window.__hauldeskPlace || typeof window.__hauldeskPlace.fill !== "function") {
+        finish({ ok: false, reason: which === "origin" ? "no Origin input found" : "no Destination input found" });
+        return;
+      }
+      window.__hauldeskPlace.fill("trucksmarter", which, event.data.value || "").then(finish).catch((error) => {
+        finish({ ok: false, reason: error instanceof Error ? error.message : "place selection failed" });
+      });
       return;
     }
     if (event.data.type !== "TS_REPLAY_SEARCH") return;

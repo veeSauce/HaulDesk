@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HaulDesk Companion",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "Syncs signed-in Trucker Tools, TruckSmarter, and DAT One loads into HaulDesk only when you ask.",
   "permissions": ["tabs", "storage", "scripting"],
   "host_permissions": [
@@ -42,7 +42,7 @@
     },
     {
       "matches": ["https://bookaload.truckertools.com/*"],
-      "js": ["page-hook-truckertools.js"],
+      "js": ["page-place.js", "page-hook-truckertools.js"],
       "world": "MAIN",
       "run_at": "document_start"
     },
@@ -53,7 +53,7 @@
     },
     {
       "matches": ["https://app.trucksmarter.com/*"],
-      "js": ["page-hook-trucksmarter.js"],
+      "js": ["page-place.js", "page-hook-trucksmarter.js"],
       "world": "MAIN",
       "run_at": "document_start"
     },

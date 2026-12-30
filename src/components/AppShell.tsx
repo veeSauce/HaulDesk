@@ -28,6 +28,27 @@ import { PickLifecycleButton } from "@/components/PickLifecycleButton";
 import { SentEmailModal } from "@/components/SentEmailModal";
 import type { PickedLoad } from "@/lib/pick-email";
 import { cargoDetailLines, formatLoadSize } from "@/lib/cargo";
+
+function uniqueScoutNotes(notes: string[]) {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const note of notes) {
+    const text = String(note || "").trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    unique.push(text);
+  }
+  return unique;
+}
+
+function boardFilterFailed(notes: string[], board: RegExp) {
+  return notes.some((note) => board.test(note) && / error: /i.test(note));
+}
+
+function shortBoardNote(board: string, count: number, failed: boolean) {
+  if (failed) return `${board}: 0 loads (filter error)`;
+  return `${board}: ${count} load${count === 1 ? "" : "s"}`;
+}
 import {
   EMPTY_WEIGHT_CAP,
   compactWeightLabel,
@@ -770,10 +791,10 @@ export function AppShell() {
           });
           const synced = Array.isArray(result.loads) ? result.loads : [];
           const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : [];
-          const boardErrors = [
-            ...(Array.isArray(result.boardErrors) ? result.boardErrors : []),
-            ...notes.filter((note) => / error: /i.test(String(note))),
-          ].map(String).filter((note, index, all) => note && all.indexOf(note) === index);
+          const boardErrors = uniqueScoutNotes([
+            ...(Array.isArray(result.boardErrors) ? result.boardErrors.map(String) : []),
+            ...notes.filter((note) => / error: /i.test(String(note))).map(String),
+          ]);
           setScoutBoardErrors(boardErrors);
           const sources = extensionSourcesToReplace(synced, notes, boards);
           const ttCount = synced.filter((load) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
@@ -794,25 +815,17 @@ export function AppShell() {
           }
           const ttShown = preview.filter((load) => load.source === "Trucker Tools").length;
           const tsShown = preview.filter((load) => load.source === "TruckSmarter").length;
-          const ttNote = ttShown
-            ? `Trucker Tools: ${ttShown} live load${ttShown === 1 ? "" : "s"} synced and showing in table.`
-            : notes.find((note) => /trucker tools/i.test(note))
-              || (boards.includes("truckertools") ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
-          const tsNote = tsShown
-            ? `TruckSmarter: ${tsShown} live load${tsShown === 1 ? "" : "s"} synced and showing in table.`
-            : notes.find((note) => /trucksmarter/i.test(note))
-              || (boards.includes("trucksmarter") ? `TruckSmarter: ${tsCount} live load${tsCount === 1 ? "" : "s"} synced` : "");
-          const boardNote = [
-            boards.includes("truckertools") ? `Trucker Tools: ${ttShown || ttCount} load${(ttShown || ttCount) === 1 ? "" : "s"}` : "",
-            boards.includes("trucksmarter") ? `TruckSmarter: ${tsShown || tsCount} load${(tsShown || tsCount) === 1 ? "" : "s"}` : "",
-          ].filter(Boolean).join(" · ");
-          const detail = [ttNote, tsNote].filter(Boolean).join(" ");
-          const summary = [boardNote, detail].filter(Boolean).join(" · ") || notes.join(" ");
-          if (result.error && synced.length === 0) setExtensionSyncNote(result.error);
+          const ttFailed = boardFilterFailed(boardErrors, /trucker tools/i);
+          const tsFailed = boardFilterFailed(boardErrors, /trucksmarter/i);
+          const summary = [
+            boards.includes("truckertools") ? shortBoardNote("Trucker Tools", ttShown || ttCount, ttFailed) : "",
+            boards.includes("trucksmarter") ? shortBoardNote("TruckSmarter", tsShown || tsCount, tsFailed) : "",
+          ].filter(Boolean).join(" · ") || notes.filter((note) => !/ error: /i.test(note)).join(" ");
+          if (result.error && synced.length === 0 && !boardErrors.length) setExtensionSyncNote(result.error);
           else setExtensionSyncNote(summary);
           if (result.error) setDatToast(result.error);
-          else if (boardNote) setDatToast(boardNote);
-          else if (notes.length) setDatToast(notes.join(" "));
+          else if (summary) setDatToast(summary);
+          else if (notes.length) setDatToast(notes.filter((note) => !/ error: /i.test(note)).join(" "));
         } else {
           await syncExtensionLoads([], ["DAT One", "Trucker Tools", "TruckSmarter"]);
           setDatToast("No Trucker Tools, TruckSmarter, or DAT One tab is open in this Chrome profile.");
@@ -1042,17 +1055,21 @@ export function AppShell() {
         const ttCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "Trucker Tools").length;
         const tsCount = loads.filter((load: unknown) => load && typeof load === "object" && (load as { source?: string }).source === "TruckSmarter").length;
         const syncNotes = Array.isArray(payload.notes) ? payload.notes.filter(Boolean) : [];
-        const pushedErrors = [
-          ...(Array.isArray(payload.boardErrors) ? payload.boardErrors : []),
-          ...syncNotes.filter((note: string) => / error: /i.test(String(note))),
-        ].map(String).filter(Boolean);
-        if (pushedErrors.length) setScoutBoardErrors((current) => [...current, ...pushedErrors.filter((note) => !current.includes(note))]);
+        const pushedErrors = uniqueScoutNotes([
+          ...(Array.isArray(payload.boardErrors) ? payload.boardErrors.map(String) : []),
+          ...syncNotes.filter((note: string) => / error: /i.test(String(note))).map(String),
+        ]);
+        if (pushedErrors.length) setScoutBoardErrors((current) => uniqueScoutNotes([...current, ...pushedErrors]));
         const sources = extensionSourcesToReplace(loads, syncNotes.map(String), [], payload.board || "");
-        const ttNote = syncNotes.find((note: string) => /trucker tools/i.test(String(note)))
-          || (payload.board === "truckertools" || ttCount ? `Trucker Tools: ${ttCount} live load${ttCount === 1 ? "" : "s"} synced` : "");
-        const tsNote = syncNotes.find((note: string) => /trucksmarter/i.test(String(note)))
-          || (payload.board === "trucksmarter" || tsCount ? `TruckSmarter: ${tsCount} live load${tsCount === 1 ? "" : "s"} synced` : "");
-        const note = [ttNote, tsNote].filter(Boolean).join(" ") || payload.meta?.note || "";
+        const ttPushFailed = boardFilterFailed(pushedErrors, /trucker tools/i);
+        const tsPushFailed = boardFilterFailed(pushedErrors, /trucksmarter/i);
+        const ttNote = ttPushFailed
+          ? shortBoardNote("Trucker Tools", 0, true)
+          : (payload.board === "truckertools" || ttCount ? shortBoardNote("Trucker Tools", ttCount, false) : "");
+        const tsNote = tsPushFailed
+          ? shortBoardNote("TruckSmarter", 0, true)
+          : (payload.board === "trucksmarter" || tsCount ? shortBoardNote("TruckSmarter", tsCount, false) : "");
+        const note = [ttNote, tsNote].filter(Boolean).join(" · ") || (payload.meta?.note && !/ error: /i.test(String(payload.meta.note)) ? payload.meta.note : "");
         if (note && !scoutOwnsStatus) setExtensionSyncNote(note);
         const blocked = syncNotes.some((note: string) => /login wall|not signed in|did not answer/i.test(String(note)));
         if ((blocked && loads.length === 0) || (payload.error && loads.length === 0)) return;
@@ -1514,7 +1531,7 @@ export function AppShell() {
                 {extensionSyncNote ? <p className="small scout-status" role="status" aria-live="polite" style={{ margin: 0 }}>{extensionSyncNote}</p> : null}
                 {scoutBoardErrors.length ? (
                   <div className="scout-board-errors" role="alert">
-                    {scoutBoardErrors.map((note) => <p key={note}>{note}</p>)}
+                    {uniqueScoutNotes(scoutBoardErrors).map((note) => <p key={note}>{note}</p>)}
                   </div>
                 ) : null}
                 <div className="dat-search-bar">

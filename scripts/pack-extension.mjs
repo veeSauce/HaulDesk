@@ -12,6 +12,7 @@ const required = [
   "board-truckertools.js",
   "board-trucksmarter.js",
   "board-datone.js",
+  "page-place.js",
   "page-hook-truckertools.js",
   "page-hook-trucksmarter.js",
   "page-hook-datone.js",

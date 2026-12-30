@@ -101,7 +101,7 @@ function sleep(ms) {
 }
 
 const BOARD_TIMEOUT_MS = 28000;
-const EXT_VERSION = "1.0.11";
+const EXT_VERSION = "1.0.12";
 
 function withTimeout(promise, ms, label) {
   let timer = 0;
@@ -373,11 +373,11 @@ async function injectBoardScripts(tab) {
     steps.push({ files: ["hauldesk-bridge.js"] });
   }
   if (isTtUrl(url)) {
-    steps.push({ files: ["page-hook-truckertools.js"], world: "MAIN" });
+    steps.push({ files: ["page-place.js", "page-hook-truckertools.js"], world: "MAIN" });
     steps.push({ files: ["city-coords.js", "board-shared.js", "board-truckertools.js"] });
   }
   if (isTsUrl(url)) {
-    steps.push({ files: ["page-hook-trucksmarter.js"], world: "MAIN" });
+    steps.push({ files: ["page-place.js", "page-hook-trucksmarter.js"], world: "MAIN" });
     steps.push({ files: ["city-coords.js", "board-shared.js", "board-trucksmarter.js"] });
   }
   if (isDatAppUrl(url) || /^https:\/\/login\.dat\.com\//.test(url)) {

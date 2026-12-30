@@ -895,8 +895,17 @@
     const name = which === "origin" ? "pickupLocations" : "deliveryLocations";
     const named = [...document.querySelectorAll(`input[name="${name}"]`)].find((el) => visible(el) && !el.disabled);
     if (named) return named;
+    const words = which === "origin"
+      ? /pickup location|pickup|\borigin\b|\bfrom\b|city,\s*state/i
+      : /delivery location|delivery|destination|dropoff|\bto\b|city,\s*state/i;
+    const labeled = [...document.querySelectorAll("input, textarea")].find((el) => {
+      if (!visible(el) || el.disabled) return false;
+      const blob = `${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${el.name || ""} ${(el.parentElement && el.parentElement.innerText) || ""}`;
+      return words.test(blob);
+    });
+    if (labeled) return labeled;
     const label = which === "origin" ? "pickup" : "delivery";
-    return fieldNear(label) || fieldNear(which === "origin" ? "origin" : "destination");
+    return fieldNear(label) || fieldNear(which === "origin" ? "origin" : "destination") || fieldNear(which === "origin" ? "pickup location" : "delivery location");
   }
 
   function locationRoot(which) {
@@ -916,7 +925,36 @@
   function locationStuck(which, city, state) {
     const text = locationText(which).toLowerCase();
     if (!city) return !text || /anywhere|delivery|pickup/i.test(text);
-    return Boolean(text.includes(city.toLowerCase()) && (!state || text.includes(state.toLowerCase())));
+    const stateName = { IL: "illinois", GA: "georgia", TX: "texas", CA: "california", FL: "florida", NY: "new york", OH: "ohio", PA: "pennsylvania" }[String(state || "").toUpperCase()] || "";
+    return Boolean(text.includes(city.toLowerCase()) && (!state || text.includes(state.toLowerCase()) || (stateName && text.includes(stateName))));
+  }
+
+  let lastPlaceReason = "";
+
+  function askPlace(which, value) {
+    const requestId = `ts-place-${which}-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, 12000);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
+        if (event.data.type !== "TS_FILL_PLACE_RESULT" || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-ts-replay",
+        hookVersion: "1.0.12",
+        type: "TS_FILL_PLACE",
+        requestId,
+        which,
+        value,
+      }, window.location.origin);
+    });
   }
 
   async function clearLocation(which) {
@@ -942,7 +980,8 @@
     const cityName = city.toLowerCase();
     const stateCode = state.toLowerCase();
     if (!value || /search supports|anywhere|city$|^state$|^zone/.test(value)) return -1;
-    const stateHit = !stateCode || new RegExp(`\\b${stateCode}\\b`).test(value) || value.includes(stateCode);
+    const stateName = { il: "illinois", ga: "georgia", tx: "texas", ca: "california", fl: "florida", ny: "new york" }[stateCode] || "";
+    const stateHit = !stateCode || new RegExp(`\\b${stateCode}\\b`).test(value) || value.includes(stateCode) || (stateName && value.includes(stateName));
     if (value.startsWith(cityName) && stateHit) return 3;
     if (value.includes(cityName) && stateHit) return 2;
     if (value.includes(cityName)) return 1;
@@ -951,7 +990,7 @@
 
   function suggestionNodes() {
     const nodes = [
-      ...document.querySelectorAll('[role="option"], [role="listbox"] li, [role="listbox"] button, [role="listbox"] div, [class*="dallas-option-item"], [class*="DallasSelectPopover"] button, [class*="DallasSelectPopover"] [role="option"]'),
+      ...document.querySelectorAll('[role="option"], [role="listbox"] li, [role="listbox"] button, [role="listbox"] div, [class*="dallas-option-item"], [class*="DallasSelectPopover"] button, [class*="DallasSelectPopover"] [role="option"], .pac-container .pac-item, .MuiAutocomplete-option'),
     ];
     const seen = new Set();
     return nodes.filter((el) => {
@@ -978,6 +1017,7 @@
   }
 
   async function pickLocation(which, value) {
+    lastPlaceReason = "";
     if (!value) {
       if (which === "destination") {
         await clearLocation(which);
@@ -987,9 +1027,27 @@
       return false;
     }
     const query = placeQuery(value);
-    if (!query.city) return false;
+    if (!query.city) {
+      lastPlaceReason = which === "origin" ? "no Origin input found" : "no Destination input found";
+      return false;
+    }
+    const hooked = await askPlace(which, value);
+    if (hooked && hooked.ok) return true;
+    if (hooked && hooked.reason) lastPlaceReason = String(hooked.reason);
     let input = locationInput(which);
-    if (!input) return false;
+    if (!input) {
+      const triggerWords = which === "origin" ? /pickup location|pickup|\borigin\b|\bfrom\b/i : /delivery location|delivery|destination|dropoff|\bto\b/i;
+      const trigger = [...document.querySelectorAll('button, [role="button"], [role="combobox"]')].find((el) => visible(el) && triggerWords.test(controlLabel(el)));
+      if (trigger) {
+        pointerClick(trigger);
+        await sleep(300);
+        input = locationInput(which);
+      }
+    }
+    if (!input) {
+      lastPlaceReason = lastPlaceReason || (which === "origin" ? "no Origin input found" : "no Destination input found");
+      return false;
+    }
     if (locationStuck(which, query.city, query.state) && !input.value) return true;
     await clearLocation(which);
     input = locationInput(which) || input;
@@ -1004,7 +1062,12 @@
       pressKey(input, "Enter");
       await sleep(300);
     }
-    return locationStuck(which, query.city, query.state);
+    const stuck = locationStuck(which, query.city, query.state);
+    if (!stuck && !lastPlaceReason) {
+      const optionsOpen = Boolean(document.querySelector('[role="option"], [role="listbox"], .pac-item, [class*="dallas-option-item"]'));
+      lastPlaceReason = optionsOpen ? `dropdown options did not match "${query.typed}"` : "no dropdown options appeared after typing";
+    }
+    return stuck;
   }
 
   const TS_TRAILER_OPTIONS = [
@@ -1442,7 +1505,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.11",
+        hookVersion: "1.0.12",
         type,
         requestId,
         filters: filters || {},
@@ -1534,13 +1597,13 @@
     }
     if (filters.origin && !pickupReady) {
       scoutArmed = false;
-      const failed = shared.fail("TruckSmarter", `could not select Origin "${filters.origin}"`);
+      const failed = shared.fail("TruckSmarter", `could not select Origin "${filters.origin}" (${lastPlaceReason || "no Origin input found"})`);
       pushLoads([], activeRequestId, "none", "scout", failed.note);
       return failed;
     }
     if (filters.destination && !deliveryReady) {
       scoutArmed = false;
-      const failed = shared.fail("TruckSmarter", `could not select Destination "${filters.destination}"`);
+      const failed = shared.fail("TruckSmarter", `could not select Destination "${filters.destination}" (${lastPlaceReason || "no Destination input found"})`);
       pushLoads([], activeRequestId, "none", "scout", failed.note);
       return failed;
     }

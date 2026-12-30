@@ -514,17 +514,48 @@
 
   function placeInput(which) {
     const inputs = [...document.querySelectorAll("input")].filter((el) => {
-      if (!visible(el) || el.disabled || el.getAttribute("role") !== "combobox") return false;
-      const label = `${(el.parentElement && el.parentElement.innerText) || ""} ${(el.closest("div") && el.closest("div").innerText) || ""}`;
-      return /enter address/i.test(label);
+      if (!visible(el) || el.disabled) return false;
+      const label = `${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${(el.parentElement && el.parentElement.innerText) || ""} ${(el.closest("div") && el.closest("div").innerText) || ""}`;
+      if (/equipment/i.test(label)) return false;
+      if (el.closest(".MuiSelect-root") || /MuiSelect/.test(el.className || "")) return false;
+      if (el.getAttribute("role") !== "combobox") return false;
+      return /enter address|city,\s*state|pickup location|delivery location/i.test(label);
     });
     return which === "origin" ? inputs[0] : inputs[1];
   }
 
   function placeStuck(which, city, state) {
     const input = placeInput(which);
-    const value = (input && input.value ? input.value : "").toLowerCase();
-    return Boolean(value && value.includes(city) && (!state || value.includes(state)));
+    const root = input && (input.closest(".MuiAutocomplete-root") || input.parentElement);
+    const value = `${input && input.value ? input.value : ""} ${root ? root.innerText || "" : ""}`.toLowerCase();
+    const stateName = { IL: "illinois", GA: "georgia", TX: "texas", CA: "california", FL: "florida", NY: "new york", OH: "ohio", PA: "pennsylvania", NC: "north carolina", TN: "tennessee", MO: "missouri", IN: "indiana", WI: "wisconsin", MI: "michigan" }[String(state || "").toUpperCase()] || "";
+    return Boolean(value && value.includes(city) && (!state || value.includes(state) || (stateName && value.includes(stateName))));
+  }
+
+  function askPlace(which, value) {
+    const requestId = `tt-place-${which}-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, 12000);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-page") return;
+        if (event.data.type !== "TT_FILL_PLACE_RESULT" || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-tt-replay",
+        hookVersion: "1.0.12",
+        type: "TT_FILL_PLACE",
+        requestId,
+        which,
+        value,
+      }, window.location.origin);
+    });
   }
 
   async function typeText(input, value) {
@@ -561,6 +592,20 @@
   }
 
   async function fillPlace(which, value) {
+    if (!value) return { ok: false, reason: which === "origin" ? "no Origin input found" : "no Destination input found" };
+    const hooked = await askPlace(which, value);
+    const city = String(value).split(",")[0].trim().toLowerCase();
+    const state = (String(value).split(",")[1] || "").trim().slice(0, 2).toLowerCase();
+    if (hooked && hooked.ok && placeStuck(which, city, state)) return { ok: true, reason: "" };
+    if (hooked && hooked.ok) return { ok: true, reason: "" };
+    const domOk = await fillPlaceDom(which, value);
+    if (domOk) return { ok: true, reason: "" };
+    const label = which === "origin" ? "Origin" : "Destination";
+    const reason = (hooked && hooked.reason) || (!placeInput(which) ? `no ${label} input found` : `dropdown options did not match "${value}"`);
+    return { ok: false, reason };
+  }
+
+  async function fillPlaceDom(which, value) {
     if (!value) return false;
     if (!(await setPlaceMode(which))) return false;
     await sleep(400);
@@ -851,7 +896,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.11",
+        hookVersion: "1.0.12",
         type,
         requestId,
         filters: filters || {},
@@ -921,7 +966,8 @@
       await sleep(800);
     }
     const notes = replayNote ? [replayNote] : [];
-    const originFilled = !filters.origin || await fillPlace("origin", filters.origin);
+    const originFill = filters.origin ? await fillPlace("origin", filters.origin) : { ok: true, reason: "" };
+    const originFilled = originFill.ok;
     if (!originFilled && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
       return {
         loads: [],
@@ -930,16 +976,17 @@
       };
     }
     if (!originFilled) {
-      const failed = shared.fail("Trucker Tools", `could not select Origin "${filters.origin}"`);
+      const failed = shared.fail("Trucker Tools", `could not select Origin "${filters.origin}" (${originFill.reason || "no Origin input found"})`);
       pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
       return failed;
     }
     await sleep(400);
-    let destinationFilled = true;
+    let destinationFill = { ok: true, reason: "" };
     if (filters.destination) {
-      destinationFilled = await fillPlace("destination", filters.destination);
+      destinationFill = await fillPlace("destination", filters.destination);
       await sleep(400);
     }
+    const destinationFilled = destinationFill.ok;
     if ((!originFilled || !destinationFilled) && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
       return {
         loads: [],
@@ -948,7 +995,7 @@
       };
     }
     if (filters.destination && !destinationFilled) {
-      const failed = shared.fail("Trucker Tools", `could not select Destination "${filters.destination}"`);
+      const failed = shared.fail("Trucker Tools", `could not select Destination "${filters.destination}" (${destinationFill.reason || "no Destination input found"})`);
       pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
       return failed;
     }
