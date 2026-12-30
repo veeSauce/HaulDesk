@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>DAT One search fixture</title>
+</head>
+<body>
+  <label>Origin <input aria-label="Origin" value="Dallas, TX" /></label>
+  <label>DH-O <input aria-label="DH-O" value="50" /></label>
+  <label>Destination <input aria-label="Destination" value="Houston, TX" /></label>
+  <label>DH-D <input aria-label="DH-D" value="50" /></label>
+  <label>Equipment Type <input aria-label="Equipment Type" value="" /></label>
+  <label>Load Type <input aria-label="Load Type" value="Full & Partial" /></label>
+  <label>Length <input aria-label="Length" value="" /></label>
+  <label>Weight <input aria-label="Weight" value="" /></label>
+  <label>Date Range <input aria-label="Date Range" value="" /></label>
+  <button type="button" id="search">Search</button>
+  <table>
+    <thead><tr><th>Origin</th><th>Destination</th><th>Rate</th><th>Trip</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <script>
+    window.__fixture = { searched: false, values: {} };
+    document.getElementById("search").addEventListener("click", () => {
+      window.__fixture.searched = true;
+      window.__fixture.values = {
+        origin: document.querySelector('[aria-label="Origin"]').value,
+        dho: document.querySelector('[aria-label="DH-O"]').value,
+        destination: document.querySelector('[aria-label="Destination"]').value,
+        dhd: document.querySelector('[aria-label="DH-D"]').value,
+        equipment: document.querySelector('[aria-label="Equipment Type"]').value,
+        loadType: document.querySelector('[aria-label="Load Type"]').value,
+        length: document.querySelector('[aria-label="Length"]').value,
+        weight: document.querySelector('[aria-label="Weight"]').value,
+        dateRange: document.querySelector('[aria-label="Date Range"]').value,
+      };
+      document.querySelector("tbody").innerHTML = "<tr><td>Chicago, IL</td><td>Detroit, MI</td><td>$3,050</td><td>280</td></tr>";
+    });
+  </script>
+</body>
+</html>

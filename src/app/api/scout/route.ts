@@ -6,6 +6,7 @@ import { parseCacheDate, scoutQueryKey } from "@/lib/scout-query";
 import { runAsViewer } from "@/lib/viewer";
 import { parseIsoDate, parseLoadType, parsePositiveNumber, parseSearchBackHours } from "@/lib/search-filters";
 import { parseEquipmentMode, parseEquipmentSelection, serializeEquipmentSelection } from "@/lib/equipment";
+import { playwrightAvailable } from "@/lib/playwright-engine/detect";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -33,7 +34,8 @@ export async function GET(request: Request) {
   const includeDeadhead = url.searchParams.get("includeDeadhead") !== "0";
   const searchBackHours = parseSearchBackHours(url.searchParams.get("searchBackHours"));
   const queryDat = url.searchParams.get("queryDat") === "1";
-  const preferExtension = url.searchParams.get("extension") === "1";
+  const extensionRequested = url.searchParams.get("extension") === "1";
+  const preferExtension = extensionRequested && !(await playwrightAvailable());
   const cacheOnly = url.searchParams.get("cacheOnly") === "1";
   const cacheDate = parseCacheDate(url.searchParams.get("cacheDate"));
   const equipmentKey = serializeEquipmentSelection(parseEquipmentSelection(equipment));

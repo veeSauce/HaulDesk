@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Trucker Tools search fixture</title>
+  <style>
+    body { font-family: sans-serif; padding: 24px; }
+    .row { display: flex; gap: 12px; margin: 8px 0; }
+    input, select { min-width: 180px; padding: 6px; }
+    [role="listbox"] { border: 1px solid #999; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <div>
+      <div class="MuiSelect-select" id="origin-mode" role="button">Anywhere</div>
+      <input id="origin" type="text" value="Dallas" />
+      <div id="origin-list" role="listbox" hidden></div>
+    </div>
+    <div>
+      <div class="MuiSelect-select" id="dest-mode" role="button">Anywhere</div>
+      <input id="destination" type="text" value="Houston" />
+      <div id="dest-list" role="listbox" hidden></div>
+    </div>
+  </div>
+  <label>Equipment <input id="equipment" type="text" /></label>
+  <button type="button" id="advanced">Show advanced search</button>
+  <div id="advanced-fields" hidden>
+    <label>Origin search radius <input aria-label="Origin search radius" value="50" /></label>
+    <label>Destination search radius <input aria-label="Destination search radius" value="50" /></label>
+    <label>Max weight <input aria-label="Max weight" value="" /></label>
+    <label>Max length <input aria-label="Max length" value="" /></label>
+  </div>
+  <button type="button" id="search">Search</button>
+  <table>
+    <thead><tr><th>Origin</th><th>Destination</th><th>Rate</th></tr></thead>
+    <tbody id="results"></tbody>
+  </table>
+  <script>
+    window.__fixture = { searched: false, origin: "", destination: "", dho: "", dhd: "" };
+    function bindMode(modeId, inputId, listId) {
+      const mode = document.getElementById(modeId);
+      const input = document.getElementById(inputId);
+      const list = document.getElementById(listId);
+      mode.addEventListener("click", () => {
+        const menu = document.createElement("div");
+        menu.setAttribute("role", "option");
+        menu.className = "MuiMenuItem-root";
+        menu.textContent = "Address";
+        menu.addEventListener("click", () => {
+          mode.textContent = "Address";
+          menu.remove();
+        });
+        document.body.appendChild(menu);
+      });
+      input.addEventListener("input", () => {
+        list.hidden = !input.value;
+        list.innerHTML = input.value ? `<div role="option" class="MuiAutocomplete-option">${input.value}, ${/chicago/i.test(input.value) ? "IL" : /detroit/i.test(input.value) ? "MI" : "TX"}</div>` : "";
+        const option = list.querySelector("[role=option]");
+        if (option) option.addEventListener("click", () => {
+          input.value = option.textContent;
+          list.hidden = true;
+        });
+      });
+    }
+    bindMode("origin-mode", "origin", "origin-list");
+    bindMode("dest-mode", "destination", "dest-list");
+    document.getElementById("advanced").addEventListener("click", () => {
+      document.getElementById("advanced-fields").hidden = false;
+    });
+    document.getElementById("search").addEventListener("click", () => {
+      window.__fixture.searched = true;
+      window.__fixture.origin = document.getElementById("origin").value;
+      window.__fixture.destination = document.getElementById("destination").value;
+      window.__fixture.dho = document.querySelector('[aria-label="Origin search radius"]').value;
+      window.__fixture.dhd = document.querySelector('[aria-label="Destination search radius"]').value;
+      document.getElementById("results").innerHTML = "<tr><td>Chicago, IL</td><td>Detroit, MI</td><td>$3,050 · $3.67/mi</td></tr>";
+    });
+  </script>
+</body>
+</html>

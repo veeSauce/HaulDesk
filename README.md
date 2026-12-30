@@ -2,10 +2,10 @@
 
 Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and Driver tabs.
 
-- Live public load scouting from Trulos, TQL guest search, 123Loadboard previews, DAT One when connected or when `DAT_API_KEY` or `DAT_CLIENT_ID` + `DAT_CLIENT_SECRET` are set in App Secrets, and Trucker Tools when that signed-in session is live
-- The header Load Boards picker lists open public boards, free and free-tier boards, and paid boards with a Live or Not Connected badge. The picker also shows Chrome Extension status and a Download Extension (.zip) button for the HaulDesk Companion Manifest V3 extension. When that extension is connected, Trucker Tools and DAT One stand by from the dispatcher’s own signed-in Chrome tabs and Scout Live Loads reads those tabs. When the extension is not connected, DAT One and Trucker Tools keep the server standby login and 2FA modals. If the server runtime has no browser, the modal and picker still offer the extension download. Other login-required boards open a Connect / Register modal. Passwords stay in server memory and are not returned to the browser. A board that blocks automated login, needs OAuth, or needs carrier approval stays Not Connected, and HaulDesk does not invent loads for it. The extension never reads passwords or auth tokens, and it searches or reads loads only on Scout Live Loads or Sync Visible Loads.
-- Connect DAT One from the Load Boards picker. The login modal closes on submit while the server signs in. A successful login leaves the DAT One session on standby and does not search loads yet. DAT One is queried only when Scout Live Loads is clicked. That search opens `https://one.dat.com/search-loads` with the standby session and fills Origin, DH-O, Destination, DH-D, Equipment Type, Load Type, Length ft, Weight lbs, and Date Range in order, then clicks SEARCH. Credentials and DAT session cookies stay in server memory for that login only and are not returned to the browser. If DAT One asks for a verification code, the modal reopens on that step. If bot protection or a missing browser blocks the server login, the Load Boards picker says so and no sample loads are labeled as live DAT freight. Disconnect clears the in-memory DAT session. A 429, 403, or anti-bot challenge stops the search immediately.
-- Connect Trucker Tools from the Load Boards picker. The login modal closes on submit while the server signs in at `https://bookaload.truckertools.com/loads`. Register opens `https://bookaload.truckertools.com/signup`. A successful login leaves the Trucker Tools session on standby and does not search loads yet. Trucker Tools is queried only when Scout Live Loads is clicked. That search reuses the standby session and fills Origin, DH-O, Destination, DH-D, Equipment Type, Length ft, Weight lbs, and Date Range on Find & Book Loads. Trucker Tools has no Full/Partial field, so HaulDesk keeps Load Type as a local filter. Credentials stay in server memory for that login only and are not returned to the browser. If Trucker Tools asks for a verification code, the modal reopens on that step. Disconnect closes the browser session and deletes its temporary profile. Invalid credentials, a 429, a 403, or an anti-bot challenge stop immediately, and HaulDesk does not invent Trucker Tools loads.
+- Live public load scouting from Trulos, TQL guest search, 123Loadboard previews, DAT One when connected or when `DAT_API_KEY` or `DAT_CLIENT_ID` + `DAT_CLIENT_SECRET` are set in App Secrets, and Trucker Tools / TruckSmarter when those signed-in Playwright sessions are live
+- HaulDesk auto-detects Playwright Chromium on startup. When Chromium is available, Load Boards Connect and Scout Live Loads use the server-side Playwright runner. The HaulDesk Companion Chrome extension stays available as an optional fallback on a browserless host. The picker shows Live, Session Expired, or Not Connected. Passwords are used only for the current sign-in, are not written to disk, and are not returned to the browser. Saved Playwright sessions stay in `.hauldesk-data/` (gitignored). If a board asks for a 2FA / OTP code, the Connect modal pauses on Enter 2FA Code. Signup links stay on each Connect modal: `https://bookaload.truckertools.com/signup`, `https://app.trucksmarter.com/signup`, and DAT One signup.
+- Connect DAT One from the Load Boards picker. A successful Playwright login leaves the DAT One session on standby and does not search loads yet. DAT One is queried only when Scout Live Loads is clicked. That search opens `https://one.dat.com/search-loads` and fills Origin, DH-O, Destination, DH-D, Equipment Type, Load Type, Length ft, Weight lbs, and Date Range, then clicks SEARCH. If DAT One asks for a verification code, the modal reopens on that step. A 429, 403, CAPTCHA, or anti-bot challenge stops immediately. Filter or session failures return 0 DAT One loads and a single error banner.
+- Connect Trucker Tools and TruckSmarter the same way. Trucker Tools search switches Origin and Destination to Address, clears leftover values, sets DH-O / DH-D, and parses real load rows. TruckSmarter uses the live Pickup, Delivery, Trailer type, Pickup Date, filter chips, and Search controls. Invalid credentials, a 429, a 403, a CAPTCHA, or an expired session stop immediately, and HaulDesk does not invent board loads. Failed Connect or Scout steps save a local diagnostic screenshot that the error banner can show.
 - Cross-platform duplicate merge across those boards, keeping the richest record and listing every source on `seenOn` / `alsoOn`
 - Scout filters match the DAT One Search Loads bar: Origin, DH-O, swap, Destination, DH-D, Equipment Type with ALL/ONLY, Load Type, Length ft, Weight lbs, and Date Range. Date Range opens a calendar where a single day or a start-to-end range can be picked. Include Deadhead, Search Back, and HaulDesk Min $/mi sit on the secondary row. Weight lbs is the only load-weight cap. Box Truck (`SB`) stays in the 12 DAT classes plus box trucks. Sample coverage lanes, including partials and box trucks, are labeled sample.
 - Active Assigned Loads stays collapsed on the Dispatcher tab until the header is opened. Pick stays on Scouted Loads and AI-Scored Top 5 Picks.
@@ -24,31 +24,49 @@ Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and 
 
 ## Run locally
 
-HaulDesk listens on [http://localhost:43123](http://localhost:43123). Local development stores data in `.pglite/` when `DATABASE_URL` is unset. DAT One and Trucker Tools server login need Chrome or Chromium, including the Chromium build installed by Playwright.
+HaulDesk listens on [http://localhost:43123](http://localhost:43123). When Chromium is available, Load Boards Connect and Scout Live Loads use the server-side Playwright runner. Saved board sessions stay in `.hauldesk-data/` and are never committed.
+
+1. Install dependencies and Playwright Chromium:
 
 ```bash
 npm install
-npx playwright install chromium
-npm run dev
+npx playwright install --with-deps chromium
 ```
 
-Install Google Chrome or Chromium if you prefer a system browser. To point HaulDesk at a specific binary:
+2. Copy optional secrets into `.env.local` when you want AI synthesis or broker email:
 
 ```bash
-export CHROME_PATH="/path/to/chrome-or-chromium"
+cp .env.example .env.local
+```
+
+Set `XAI_API_KEY` for optional LLM synthesis and `SMTP_PASS` for Gmail SMTP. Leave them blank to run the dashboard without those integrations. Do not commit `.env*` files.
+
+3. Start the app:
+
+```bash
 npm run dev
 ```
 
-Copy `.env.example` to `.env.local` only when you want optional local secrets. Do not commit `.env*` files.
+Install Google Chrome or Chromium if you prefer a system browser. To point HaulDesk at a specific binary, set `CHROME_PATH`. On a browserless host, download the HaulDesk Companion Chrome extension from Load Boards.
 
 ## Run with Docker
 
-Docker Compose starts Postgres and HaulDesk with Playwright Chromium:
+Docker Compose starts Postgres and HaulDesk with Playwright Chromium. Board sessions persist in the `hauldesk-data` volume across container restarts.
+
+1. Copy optional secrets if you want them in the container environment:
+
+```bash
+cp .env.example .env.local
+```
+
+Set `XAI_API_KEY` and `SMTP_PASS` in `.env.local` when those integrations are needed.
+
+2. Build and start:
 
 ```bash
 docker compose up --build
 ```
 
-Then open [http://localhost:43123](http://localhost:43123). The Compose file uses a local-only Postgres password. Change it before any shared deployment.
+3. Open [http://localhost:43123](http://localhost:43123). The Compose file uses a local-only Postgres password. Change it before any shared deployment.
 
 The HaulDesk Companion Chrome extension is in `extensions/hauldesk-chrome-extension`. Load that folder unpacked from `chrome://extensions` for local testing on `http://localhost:43123`.

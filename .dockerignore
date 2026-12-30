@@ -2,6 +2,7 @@
 .gitignore
 .next
 .pglite
+.hauldesk-data
 node_modules
 coverage
 out

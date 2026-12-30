@@ -9,6 +9,7 @@ tsconfig.tsbuildinfo
 
 # local database and session files
 .pglite/
+.hauldesk-data/
 *.sqlite
 *.sqlite3
 *.db

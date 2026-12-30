@@ -6,6 +6,7 @@ import { applyDestinationPreference, parseDestination } from "@/lib/destination"
 import { datSessionLoads, datSessionPublic } from "@/lib/dat-session";
 import { extensionDatLoads, extensionStoreStamp, extensionTruckerToolsLoads, extensionTruckSmarterLoads } from "@/lib/extension-loads";
 import { truckerToolsSessionLoads, truckerToolsSessionPublic } from "@/lib/trucker-tools-session";
+import { truckSmarterSessionLoads, truckSmarterSessionPublic } from "@/lib/trucksmarter-session";
 import { sql } from "@/lib/db";
 import { mergeCrossPlatformLoads } from "@/lib/dedupe";
 import { geocode, isStateCode, parseOrigin, roadMi, STATE_NAMES } from "@/lib/geo";
@@ -542,18 +543,19 @@ async function fetchTruckerTools(preferExtension = false, owner = ""): Promise<{
     };
   }
   const session = truckerToolsSessionPublic();
-  const loads = session.connected || session.phase === "syncing" ? truckerToolsSessionLoads() : [];
+  const failed = session.phase === "failed" || session.phase === "blocked" || session.phase === "expired" || / error: /i.test(session.note);
+  const loads = !failed && (session.connected || session.phase === "syncing") ? truckerToolsSessionLoads() : [];
   const status: SourceStatus = {
     id: "truckertools",
     board: "Trucker Tools",
     url: "https://bookaload.truckertools.com/loads",
     kind: session.connected ? "live" : "sample",
-    ok: session.connected,
+    ok: session.connected && !failed,
     loads: loads.length,
     withRate: loads.filter((load) => load.postedRate).length,
     fetchedAt: session.updatedAt,
     note: session.note,
-    badge: session.connected ? "LIVE" : session.phase === "failed" || session.phase === "blocked" ? "AUTH FAILED" : "NOT CONNECTED",
+    badge: session.connected && !failed ? "LIVE" : session.phase === "expired" ? "SESSION EXPIRED" : session.phase === "failed" || session.phase === "blocked" ? "AUTH FAILED" : "NOT CONNECTED",
   };
   if (!session.connected && session.phase === "idle") {
     status.kind = "sample";
@@ -563,30 +565,53 @@ async function fetchTruckerTools(preferExtension = false, owner = ""): Promise<{
 }
 
 async function fetchTruckSmarter(preferExtension = false, owner = ""): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
-  const loads = preferExtension && owner ? await extensionTruckSmarterLoads(owner) : [];
+  if (preferExtension) {
+    const loads = owner ? await extensionTruckSmarterLoads(owner) : [];
+    return {
+      loads,
+      status: {
+        id: "trucksmarter",
+        board: "TruckSmarter",
+        url: "https://app.trucksmarter.com/loadboard",
+        kind: "live",
+        ok: true,
+        loads: loads.length,
+        withRate: loads.filter((load) => load.postedRate).length,
+        fetchedAt: new Date().toISOString(),
+        note: loads.length
+          ? "Live TruckSmarter loads from the HaulDesk Companion Chrome extension."
+          : "HaulDesk Companion is connected. TruckSmarter is queried from the signed-in board tab when you click Scout Live Loads.",
+        badge: "LIVE",
+      },
+    };
+  }
+  const session = truckSmarterSessionPublic();
+  const loads = session.connected || session.phase === "syncing" ? truckSmarterSessionLoads() : [];
+  const failed = session.phase === "failed" || session.phase === "blocked" || session.phase === "expired" || / error: /i.test(session.note);
   const status: SourceStatus = {
     id: "trucksmarter",
     board: "TruckSmarter",
     url: "https://app.trucksmarter.com/loadboard",
-    kind: preferExtension ? "live" : "sample",
-    ok: preferExtension,
-    loads: loads.length,
-    withRate: loads.filter((load) => load.postedRate).length,
-    fetchedAt: new Date().toISOString(),
-    note: preferExtension
-      ? loads.length
-        ? "Live TruckSmarter loads from the HaulDesk Companion Chrome extension."
-        : "HaulDesk Companion is connected. TruckSmarter is queried from the signed-in board tab when you click Scout Live Loads."
-      : "TruckSmarter is not connected. Sign in from Load Boards.",
-    badge: preferExtension ? "LIVE" : "NOT CONNECTED",
+    kind: session.connected ? "live" : "sample",
+    ok: session.connected && !failed,
+    loads: failed ? 0 : loads.length,
+    withRate: failed ? 0 : loads.filter((load) => load.postedRate).length,
+    fetchedAt: session.updatedAt,
+    note: session.note,
+    badge: session.connected ? "LIVE" : session.phase === "expired" ? "SESSION EXPIRED" : session.phase === "failed" || session.phase === "blocked" ? "AUTH FAILED" : "NOT CONNECTED",
   };
-  return { loads, status };
+  if (!session.connected && session.phase === "idle") {
+    status.kind = "sample";
+    status.note = "TruckSmarter is not connected. Sign in from Load Boards.";
+  }
+  return { loads: failed ? [] : loads, status };
 }
 
 async function fetchDat(city: string, state: string, equipment: string, pickupDate?: string, mode: EquipmentMode = "all", maxWeightLbs?: number | null, queryDat = false, cachedLoads: RawLoad[] = [], search: DatApiSearch = {}, preferExtension = false, owner = ""): Promise<{ loads: RawLoad[]; status: SourceStatus }> {
   const connector = await datConnectorStatus(false);
   const session = datSessionPublic();
-  const sessionLoads = preferExtension ? (owner ? await extensionDatLoads(owner) : []) : datSessionLoads();
+  const datFailed = session.phase === "failed" || session.phase === "blocked" || session.phase === "expired" || / error: /i.test(session.note);
+  const sessionLoads = preferExtension ? (owner ? await extensionDatLoads(owner) : []) : datFailed ? [] : datSessionLoads();
   const status: SourceStatus = {
     id: "dat",
     board: "DAT One",
@@ -716,6 +741,7 @@ export async function scoutLoads(options: {
   const classCapsKey = serializeClassCaps(weightCap.byClass);
   const datSession = datSessionPublic();
   const truckerTools = truckerToolsSessionPublic();
+  const truckSmarter = truckSmarterSessionPublic();
   const preferExtension = Boolean(options.preferExtension);
   const owner = String(options.owner || "");
   const cacheDate = parseCacheDate(options.cacheDate);
@@ -733,7 +759,7 @@ export async function scoutLoads(options: {
     dateEnd,
   }, cacheDate);
   const extensionStamp = preferExtension && owner ? await extensionStoreStamp(owner) : "";
-  const key = `v13|${cacheDate}|${queryKey}|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
+  const key = `v14|${cacheDate}|${queryKey}|${owner}|${origin}|${destination}|${equipmentKey}|${equipmentMode}|${weightCap.overallLbs ?? ""}|${classCapsKey}|${options.targetRpm}|${options.maxDeadhead}|${destDeadhead}|${loadType}|${lengthFt ?? ""}|${includeDeadhead ? 1 : 0}|${searchBackHours}|${dateStart}|${dateEnd}|${datSession.phase}|${datSession.loadCount}|${datSession.updatedAt}|${truckerTools.phase}|${truckerTools.loadCount}|${truckerTools.updatedAt}|${truckSmarter.phase}|${truckSmarter.loadCount}|${truckSmarter.updatedAt}|${preferExtension ? 1 : 0}|${extensionStamp}`;
   const now = Date.now();
   memory.scoutMemos ??= new Map();
   memory.scoutInflights ??= new Map();

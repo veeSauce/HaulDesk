@@ -1,6 +1,7 @@
 import { connectBoard } from "@/lib/board-session";
 import { loadBoardById } from "@/lib/load-boards";
 import { startTruckerToolsLogin } from "@/lib/trucker-tools-session";
+import { startTruckSmarterLogin } from "@/lib/trucksmarter-session";
 import { withViewer } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +24,10 @@ export async function POST(request: Request) {
     }
     if (id === "truckertools") {
       const status = await startTruckerToolsLogin(username, password);
+      return Response.json({ status }, { status: 202, headers: { "cache-control": "private, no-store" } });
+    }
+    if (id === "trucksmarter") {
+      const status = await startTruckSmarterLogin(username, password);
       return Response.json({ status }, { status: 202, headers: { "cache-control": "private, no-store" } });
     }
     const status = await connectBoard(id, username, password);
