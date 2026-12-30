@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.12";
+  const VERSION = "1.0.13";
   if (window.__hauldeskPlace && window.__hauldeskPlace.version === VERSION) return;
 
   const STATE_NAMES = {
@@ -55,11 +55,13 @@
       type,
       bubbles: true,
       cancelable: true,
+      button: 0,
+      buttons: type === "mousedown" ? 1 : 0,
       key: extra && extra.key,
       preventDefault() {},
       stopPropagation() {},
       persist() {},
-      nativeEvent: { target: el },
+      nativeEvent: { target: el, button: 0 },
       isDefaultPrevented() { return false; },
       isPropagationStopped() { return false; },
     };
@@ -143,14 +145,78 @@
       if (el.getAttribute("role") !== "combobox") return false;
       const blob = labelBlob(el);
       if (/equipment/i.test(blob)) return false;
-      return /enter address|city,\s*state|pickup location|delivery location/i.test(blob);
+      return /enter address|city,\s*state|pickup location|delivery location|destination|drop-?off|going to|unload/i.test(blob);
     });
   }
 
+  function ttLaneRoot(which) {
+    const label = which === "origin" ? /^origin\s*:/i : /^destination\s*:/i;
+    const boxes = [...document.querySelectorAll(".MuiBox-root")].filter((el) => {
+      if (!shown(el)) return false;
+      const text = textOf(el);
+      if (!label.test(text) || text.length > 220) return false;
+      return Boolean(el.querySelector(".MuiSelect-select"));
+    });
+    boxes.sort((a, b) => textOf(a).length - textOf(b).length);
+    if (boxes[0]) return boxes[0];
+    const forms = [...document.querySelectorAll(".MuiFormControl-root, div")].filter((el) => {
+      if (!shown(el)) return false;
+      const text = textOf(el);
+      return label.test(text) && text.length < 80;
+    });
+    forms.sort((a, b) => textOf(a).length - textOf(b).length);
+    const form = forms[0];
+    return form ? (form.closest(".MuiBox-root") || form.parentElement || form) : null;
+  }
+
   function ttInput(which) {
+    const root = ttLaneRoot(which);
+    if (root) {
+      return [...root.querySelectorAll('input[role="combobox"]')].find((el) => {
+        if (!shown(el) || el.disabled) return false;
+        if (el.closest(".MuiSelect-root") || /MuiSelect/.test(el.className || "")) return false;
+        const blob = labelBlob(el);
+        if (/equipment|select states|select zones/i.test(blob)) return false;
+        return /enter address|city,\s*state|pickup location|delivery location|destination|drop-?off|going to|unload/i.test(blob)
+          || Boolean(el.closest(".MuiAutocomplete-root"));
+      }) || null;
+    }
     const inputs = ttInputs();
     if (which === "origin") return inputs[0] || null;
-    return inputs[1] || null;
+    return inputs.find((el) => el !== inputs[0]) || null;
+  }
+
+  function visibleOption(match) {
+    const options = [...document.querySelectorAll("[role=option], .MuiMenuItem-root, .MuiAutocomplete-option")].filter((el) => {
+      if (!shown(el) || el.closest("[aria-hidden='true']")) return false;
+      return match(textOf(el));
+    });
+    return options.find((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 2 && rect.height >= 2;
+    }) || options[0] || null;
+  }
+
+  function visibleFieldSummary() {
+    const bits = [];
+    const nodes = [...document.querySelectorAll(".MuiSelect-select, input, textarea, [role=combobox]")];
+    for (const el of nodes) {
+      if (!shown(el)) continue;
+      const box = el.closest(".MuiBox-root");
+      const heading = box ? ((textOf(box).match(/^(Origin|Destination|Equipment type)[^A-Za-z]*/i) || [""])[0] || "").replace(/[:\s]+$/, "") : "";
+      const label = (el.tagName === "INPUT" || el.tagName === "TEXTAREA")
+        ? (el.getAttribute("placeholder") || el.getAttribute("aria-label") || el.value || textOf(el.parentElement) || "input")
+        : (textOf(el) || el.getAttribute("aria-label") || "field");
+      const item = [heading, String(label).replace(/\s+/g, " ").trim()].filter(Boolean).join(": ").slice(0, 70);
+      if (item && !bits.includes(item)) bits.push(item);
+      if (bits.length >= 8) break;
+    }
+    return bits.join("; ") || "none";
+  }
+
+  function missingInputReason(which) {
+    const label = which === "origin" ? "Origin" : "Destination";
+    return `no ${label} input found (visible fields: ${visibleFieldSummary()})`;
   }
 
   function tsInput(which) {
@@ -158,9 +224,58 @@
     const named = [...document.querySelectorAll(`input[name="${name}"]`)].find((el) => shown(el) && !el.disabled);
     if (named) return named;
     const words = which === "origin"
-      ? /pickup location|pickup|origin|\bfrom\b|city,\s*state/i
-      : /delivery location|delivery|destination|dropoff|\bto\b|city,\s*state/i;
-    return [...document.querySelectorAll("input, textarea")].find((el) => shown(el) && !el.disabled && words.test(labelBlob(el))) || null;
+      ? /pickup location|pickup|\borigin\b|\bfrom\b/i
+      : /delivery location|delivery|destination|drop-?off|going to|unload|\bto\b/i;
+    const other = which === "origin" ? "deliveryLocations" : "pickupLocations";
+    return [...document.querySelectorAll("input, textarea")].find((el) => {
+      if (!shown(el) || el.disabled || el.getAttribute("name") === other) return false;
+      return words.test(labelBlob(el));
+    }) || null;
+  }
+
+  function tsLaneTab(which) {
+    const wanted = which === "origin" ? /^(pickup|origin|from)$/i : /^(delivery|destination|drop-?off|dropoff)$/i;
+    return [...document.querySelectorAll('[role="tab"], button, [role="button"]')].find((el) => shown(el) && wanted.test(textOf(el).trim())) || null;
+  }
+
+  async function switchTsLane(which) {
+    const tab = tsLaneTab(which);
+    if (!tab) return;
+    const selected = tab.getAttribute("aria-selected") === "true" || /\b(selected|active|Mui-selected)\b/i.test(String(tab.className || ""));
+    if (selected) return;
+    if (!callReact(tab, "onClick")) tab.click();
+    await sleep(250);
+  }
+
+  function tsEditorOpen() {
+    const tabs = [...document.querySelectorAll('[role="tab"], button')].filter((el) => shown(el) && /^(pickup|delivery|drop-?off)$/i.test(textOf(el).trim()));
+    if (tabs.some((el) => /^pickup$/i.test(textOf(el).trim())) && tabs.some((el) => /^(delivery|drop-?off)$/i.test(textOf(el).trim()))) return true;
+    return [...document.querySelectorAll('input[name="pickupLocations"], input[name="deliveryLocations"]')].some((el) => shown(el) && Boolean(el.closest('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"], [class*="LoadBoardMultiLocation"]')));
+  }
+
+  async function closeTsEditor() {
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline && tsEditorOpen()) {
+      const popover = [...document.querySelectorAll('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"], [class*="LoadBoardMultiLocation"]')].find((el) => shown(el));
+      const scope = popover || document;
+      const apply = [...scope.querySelectorAll("button, [role=button]")].find((el) => shown(el) && /^(apply|done|save|update|search)$/i.test(textOf(el).trim()));
+      if (apply) {
+        if (!callReact(apply, "onClick")) apply.click();
+      } else {
+        const neutral = [...document.querySelectorAll("h1, h2, header, [class*='Header'], [class*='header']")].find((el) => shown(el) && !el.closest('[role="dialog"], [class*="Popover"], [class*="popover"]'));
+        if (neutral) {
+          if (!callReact(neutral, "onClick")) neutral.click();
+        }
+        const active = document.activeElement;
+        if (active && active !== document.body) {
+          callReact(active, "onKeyDown", { key: "Escape" });
+          active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        }
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      }
+      await sleep(200);
+    }
+    return { ok: !tsEditorOpen(), reason: tsEditorOpen() ? "location editor stayed open" : "" };
   }
 
   function tsRoot(which) {
@@ -172,10 +287,11 @@
   }
 
   async function revealTsInput(which) {
+    await switchTsLane(which);
     if (tsInput(which)) return tsInput(which);
     const words = which === "origin"
       ? /pickup location|pickup|origin|\bfrom\b/i
-      : /delivery location|delivery|destination|dropoff|\bto\b/i;
+      : /delivery location|delivery|destination|drop-?off|\bto\b/i;
     const trigger = [...document.querySelectorAll('button, [role="button"], [role="combobox"], [aria-haspopup]')].find((el) => shown(el) && words.test(`${textOf(el)} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("placeholder") || ""}`));
     if (!trigger) return null;
     if (!callReact(trigger, "onClick") && !callReact(trigger, "onMouseDown")) trigger.click();
@@ -188,20 +304,54 @@
     return tsInput(which);
   }
 
-  async function ensureTtAddressMode(which) {
-    const index = which === "origin" ? 0 : 1;
-    const select = [...document.querySelectorAll(".MuiSelect-select")][index];
-    if (!select) return true;
-    if (/^\s*address\s*$/i.test(textOf(select))) return true;
-    if (!callReact(select, "onMouseDown")) {
-      select.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+  async function revealTtLane(which) {
+    if (ttLaneRoot(which) && (ttInput(which) || ttLaneRoot(which).querySelector(".MuiSelect-select"))) return;
+    const chipWords = which === "origin"
+      ? /^(origin|pickup|from)\b/i
+      : /^(destination|delivery|drop-?off|to|going to|unload)\b/i;
+    const chip = [...document.querySelectorAll("button, [role=button], [role=combobox], .MuiChip-root, .MuiChip-label")].find((el) => shown(el) && chipWords.test(textOf(el)));
+    if (chip) {
+      if (!callReact(chip, "onClick")) chip.click();
+      await sleep(300);
     }
-    await sleep(300);
-    const option = [...document.querySelectorAll("[role=option], .MuiMenuItem-root")].find((el) => /^\s*address\s*$/i.test(textOf(el)));
-    if (!option) return false;
-    if (!callReact(option, "onClick")) option.click();
-    await sleep(250);
-    return /^\s*address\s*$/i.test(textOf([...document.querySelectorAll(".MuiSelect-select")][index] || select));
+    if (!ttLaneRoot(which)) {
+      const edit = [...document.querySelectorAll("button, a")].find((el) => shown(el) && /edit search|show search|expand search|show advanced search/i.test(textOf(el)));
+      if (edit && /edit search|show search|expand search/i.test(textOf(edit))) {
+        if (!callReact(edit, "onClick")) edit.click();
+        await sleep(400);
+      }
+    }
+  }
+
+  async function ensureTtAddressMode(which) {
+    await revealTtLane(which);
+    const root = ttLaneRoot(which);
+    const select = (root && [...root.querySelectorAll(".MuiSelect-select")].find((el) => shown(el)))
+      || [...document.querySelectorAll(".MuiSelect-select")].filter((el) => shown(el))[which === "origin" ? 0 : 1];
+    if (!select) return Boolean(ttInput(which));
+    if (/^\s*address\s*$/i.test(textOf(select)) && ttInput(which)) return true;
+    if (!/^\s*address\s*$/i.test(textOf(select)) || !ttInput(which)) {
+      if (!callReact(select, "onMouseDown")) {
+        select.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window, button: 0 }));
+      }
+      const deadline = Date.now() + 2500;
+      let option = null;
+      while (Date.now() < deadline) {
+        option = visibleOption((text) => /^\s*address\s*$/i.test(text));
+        if (option) break;
+        await sleep(150);
+      }
+      if (option) {
+        if (!callReact(option, "onClick")) option.click();
+        await sleep(250);
+      }
+    }
+    const inputDeadline = Date.now() + 2500;
+    while (Date.now() < inputDeadline) {
+      if (ttInput(which)) return true;
+      await sleep(150);
+    }
+    return Boolean(ttInput(which));
   }
 
   function fieldText(board, which) {
@@ -278,7 +428,7 @@
   async function fill(board, which, value) {
     const label = which === "origin" ? "Origin" : "Destination";
     const query = parsePlace(value);
-    if (!query.city) return { ok: false, reason: `no ${label} input found` };
+    if (!query.city) return { ok: false, reason: missingInputReason(which) };
     if (board === "truckertools") {
       const searchReady = [...document.querySelectorAll("button")].some((el) => shown(el) && /^\s*search\s*$/i.test(textOf(el)));
       if (!searchReady) {
@@ -289,11 +439,11 @@
         }
       }
       if (!(await ensureTtAddressMode(which))) {
-        return { ok: false, reason: `no ${label} input found` };
+        return { ok: false, reason: missingInputReason(which) };
       }
     }
     let input = board === "truckertools" ? ttInput(which) : await revealTsInput(which);
-    if (!input) return { ok: false, reason: `no ${label} input found` };
+    if (!input) return { ok: false, reason: missingInputReason(which) };
     if (kept(board, which, query.city, query.state)) {
       return { ok: true, reason: "", value: fieldText(board, which) };
     }
@@ -331,5 +481,10 @@
     return { ok: false, reason: `${label} field did not keep "${query.typed}"` };
   }
 
-  window.__hauldeskPlace = { version: VERSION, fill };
+  async function close(board) {
+    if (board !== "trucksmarter") return { ok: true, reason: "" };
+    return closeTsEditor();
+  }
+
+  window.__hauldeskPlace = { version: VERSION, fill, close };
 })();

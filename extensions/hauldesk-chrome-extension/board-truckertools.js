@@ -498,30 +498,87 @@
     input.dispatchEvent(new KeyboardEvent("keyup", { key, bubbles: true }));
   }
 
+  function laneRoot(which) {
+    const label = which === "origin" ? /^origin\s*:/i : /^destination\s*:/i;
+    const boxes = [...document.querySelectorAll(".MuiBox-root")].filter((el) => {
+      if (!visible(el)) return false;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      return label.test(text) && text.length <= 220 && el.querySelector(".MuiSelect-select");
+    });
+    boxes.sort((a, b) => ((a.innerText || "").length - (b.innerText || "").length));
+    return boxes[0] || null;
+  }
+
+  function visibleFieldSummary() {
+    const bits = [];
+    for (const el of document.querySelectorAll(".MuiSelect-select, input, [role=combobox]")) {
+      if (!visible(el)) continue;
+      const box = el.closest(".MuiBox-root");
+      const heading = box ? (((box.innerText || "").replace(/\s+/g, " ").trim().match(/^(Origin|Destination)\s*:/i) || [""])[0] || "").replace(/:$/, "") : "";
+      const label = el.tagName === "INPUT"
+        ? (el.getAttribute("placeholder") || el.getAttribute("aria-label") || el.value || ((el.parentElement && el.parentElement.innerText) || "input"))
+        : ((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim() || "field");
+      const item = [heading, String(label).replace(/\s+/g, " ").trim()].filter(Boolean).join(": ").slice(0, 70);
+      if (item && !bits.includes(item)) bits.push(item);
+      if (bits.length >= 8) break;
+    }
+    return bits.join("; ") || "none";
+  }
+
+  function missingPlaceReason(which) {
+    return `no ${which === "origin" ? "Origin" : "Destination"} input found (visible fields: ${visibleFieldSummary()})`;
+  }
+
   async function setPlaceMode(which) {
-    const index = which === "origin" ? 0 : 1;
-    const select = [...document.querySelectorAll(".MuiSelect-select")][index];
-    if (!select) return false;
-    if (/^\s*address\s*$/i.test(select.innerText || select.textContent || "")) return true;
+    const root = laneRoot(which);
+    const select = (root && root.querySelector(".MuiSelect-select"))
+      || [...document.querySelectorAll(".MuiSelect-select")][which === "origin" ? 0 : 1];
+    if (!select) return Boolean(placeInput(which));
+    if (/^\s*address\s*$/i.test(select.innerText || select.textContent || "") && placeInput(which)) return true;
     select.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
-    await sleep(400);
-    const option = [...document.querySelectorAll("[role=option], .MuiMenuItem-root")].find((el) => /^\s*address\s*$/i.test(el.innerText || el.textContent || ""));
-    if (!option) return false;
-    option.click();
-    await sleep(300);
-    return true;
+    const deadline = Date.now() + 2500;
+    let option = null;
+    while (Date.now() < deadline) {
+      option = [...document.querySelectorAll("[role=option], .MuiMenuItem-root")].find((el) => {
+        if (!visible(el)) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.height > 2 && /^\s*address\s*$/i.test(el.innerText || el.textContent || "");
+      });
+      if (option) break;
+      await sleep(150);
+    }
+    if (option) {
+      option.click();
+      await sleep(300);
+    }
+    const inputDeadline = Date.now() + 2000;
+    while (Date.now() < inputDeadline) {
+      if (placeInput(which)) return true;
+      await sleep(150);
+    }
+    return Boolean(placeInput(which));
   }
 
   function placeInput(which) {
+    const root = laneRoot(which);
+    if (root) {
+      return [...root.querySelectorAll('input[role="combobox"]')].find((el) => {
+        if (!visible(el) || el.disabled) return false;
+        if (el.closest(".MuiSelect-root") || /MuiSelect/.test(el.className || "")) return false;
+        const label = `${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${(el.parentElement && el.parentElement.innerText) || ""}`;
+        if (/equipment|select states|select zones/i.test(label)) return false;
+        return /enter address|city,\s*state|pickup location|delivery location/i.test(label) || Boolean(el.closest(".MuiAutocomplete-root"));
+      }) || null;
+    }
     const inputs = [...document.querySelectorAll("input")].filter((el) => {
       if (!visible(el) || el.disabled) return false;
       const label = `${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${(el.parentElement && el.parentElement.innerText) || ""} ${(el.closest("div") && el.closest("div").innerText) || ""}`;
       if (/equipment/i.test(label)) return false;
       if (el.closest(".MuiSelect-root") || /MuiSelect/.test(el.className || "")) return false;
       if (el.getAttribute("role") !== "combobox") return false;
-      return /enter address|city,\s*state|pickup location|delivery location/i.test(label);
+      return /enter address|city,\s*state|pickup location|delivery location|destination|drop-?off/i.test(label);
     });
-    return which === "origin" ? inputs[0] : inputs[1];
+    return which === "origin" ? inputs[0] || null : inputs[1] || null;
   }
 
   function placeStuck(which, city, state) {
@@ -549,7 +606,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.12",
+        hookVersion: "1.0.13",
         type: "TT_FILL_PLACE",
         requestId,
         which,
@@ -592,16 +649,15 @@
   }
 
   async function fillPlace(which, value) {
-    if (!value) return { ok: false, reason: which === "origin" ? "no Origin input found" : "no Destination input found" };
+    if (!value) return { ok: false, reason: missingPlaceReason(which) };
     const hooked = await askPlace(which, value);
     const city = String(value).split(",")[0].trim().toLowerCase();
     const state = (String(value).split(",")[1] || "").trim().slice(0, 2).toLowerCase();
-    if (hooked && hooked.ok && placeStuck(which, city, state)) return { ok: true, reason: "" };
     if (hooked && hooked.ok) return { ok: true, reason: "" };
+    if (placeStuck(which, city, state)) return { ok: true, reason: "" };
     const domOk = await fillPlaceDom(which, value);
-    if (domOk) return { ok: true, reason: "" };
-    const label = which === "origin" ? "Origin" : "Destination";
-    const reason = (hooked && hooked.reason) || (!placeInput(which) ? `no ${label} input found` : `dropdown options did not match "${value}"`);
+    if (domOk || placeStuck(which, city, state)) return { ok: true, reason: "" };
+    const reason = (hooked && hooked.reason) || (!placeInput(which) ? missingPlaceReason(which) : `dropdown options did not match "${value}"`);
     return { ok: false, reason };
   }
 
@@ -896,7 +952,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.12",
+        hookVersion: "1.0.13",
         type,
         requestId,
         filters: filters || {},
@@ -976,7 +1032,7 @@
       };
     }
     if (!originFilled) {
-      const failed = shared.fail("Trucker Tools", `could not select Origin "${filters.origin}" (${originFill.reason || "no Origin input found"})`);
+      const failed = shared.fail("Trucker Tools", `could not select Origin "${filters.origin}" (${originFill.reason || missingPlaceReason("origin")})`);
       pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
       return failed;
     }
@@ -995,7 +1051,7 @@
       };
     }
     if (filters.destination && !destinationFilled) {
-      const failed = shared.fail("Trucker Tools", `could not select Destination "${filters.destination}" (${destinationFill.reason || "no Destination input found"})`);
+      const failed = shared.fail("Trucker Tools", `could not select Destination "${filters.destination}" (${destinationFill.reason || missingPlaceReason("destination")})`);
       pushLoads([], String(filters.requestId || ""), "none", "scout", failed.note);
       return failed;
     }
@@ -1089,22 +1145,14 @@
     };
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || !message.type) return;
-    if (message.type === "GET_STATUS") {
-      sendResponse(status());
-      return;
-    }
+  shared.installListener((message) => {
+    if (message.type === "GET_STATUS") return status();
     if (message.type === "HAULDESK_SCOUT_REQUEST") {
-      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse(shared.fail("Trucker Tools", error instanceof Error ? error.message : "scout failed")));
-      return true;
+      return scout(message.payload || {}).catch((error) => shared.fail("Trucker Tools", error instanceof Error ? error.message : "scout failed"));
     }
-    if (message.type === "SYNC_VISIBLE_LOADS") {
-      sendResponse(visibleLoads());
-    }
-    if (message.type === "GET_LAST_SEARCH") {
-      sendResponse({ searchCheck: searchCheck() });
-    }
+    if (message.type === "SYNC_VISIBLE_LOADS") return visibleLoads();
+    if (message.type === "GET_LAST_SEARCH") return { searchCheck: searchCheck() };
+    return undefined;
   });
 
   watchSession();

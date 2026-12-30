@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.12";
+  const VERSION = "1.0.13";
   const generation = (window.__hauldeskGateGeneration || 0) + 1;
   window.__hauldeskGateGeneration = generation;
   window.__hauldeskGateVersion = VERSION;

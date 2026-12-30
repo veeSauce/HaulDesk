@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.12";
+  const VERSION = "1.0.13";
   if (globalThis.HaulDeskBoard && globalThis.HaulDeskBoard.version === VERSION) return;
 
   const UI_WORDS = /\b(load board|my loads|broker directory|carrier team|refresh|search|filter|trailer type|sign in|log in|log out|sign out|pickup tbd|sort recommended|recommended)\b/i;
@@ -320,6 +320,59 @@
     return true;
   }
 
+  function installListener(handler) {
+    if (typeof globalThis.__haulDeskBoardCleanup === "function") {
+      try { globalThis.__haulDeskBoardCleanup(); } catch { /* previous listener already gone */ }
+    }
+    const token = `board-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const state = { tail: Promise.resolve(), results: new Map() };
+    function listener(message, sender, sendResponse) {
+      if (!message || !message.type) return;
+      const requestId = message.payload && message.payload.requestId ? String(message.payload.requestId) : "";
+      const retry = message.payload && message.payload.focusedRetry ? "retry" : "first";
+      const key = `${message.type}|${requestId}|${retry}`;
+      const scoutLike = message.type === "HAULDESK_SCOUT_REQUEST" || message.type === "SYNC_VISIBLE_LOADS";
+      if (!scoutLike) {
+        try {
+          const result = handler(message, sender);
+          if (result && typeof result.then === "function") {
+            result.then(sendResponse).catch((error) => sendResponse({ loads: [], error: error instanceof Error ? error.message : "board request failed" }));
+            return true;
+          }
+          if (result !== undefined) sendResponse(result);
+        } catch (error) {
+          sendResponse({ loads: [], error: error instanceof Error ? error.message : "board request failed" });
+        }
+        return;
+      }
+      const previous = state.tail;
+      let release = () => {};
+      const gate = new Promise((resolve) => { release = resolve; });
+      state.tail = previous.then(() => gate, () => gate);
+      previous.then(async () => {
+        try {
+          if (requestId && state.results.has(key)) return state.results.get(key);
+          const result = await handler(message, sender);
+          if (requestId) state.results.set(key, result);
+          return result;
+        } finally {
+          release();
+        }
+      }).then(sendResponse).catch((error) => sendResponse({ loads: [], error: error instanceof Error ? error.message : "scout failed" }));
+      return true;
+    }
+    chrome.runtime.onMessage.addListener(listener);
+    globalThis.__haulDeskBoardToken = token;
+    globalThis.__haulDeskBoardCleanup = () => {
+      try { chrome.runtime.onMessage.removeListener(listener); } catch { /* extension context may already be gone */ }
+      if (globalThis.__haulDeskBoardToken === token) {
+        globalThis.__haulDeskBoardCleanup = null;
+        globalThis.__haulDeskBoardToken = "";
+      }
+    };
+    return token;
+  }
+
   globalThis.HaulDeskBoard = {
     version: VERSION,
     validCity,
@@ -339,6 +392,7 @@
     fail,
     coordsReady,
     claim,
+    installListener,
     geocode,
   };
 })();

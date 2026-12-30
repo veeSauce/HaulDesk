@@ -523,19 +523,13 @@
     };
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || !message.type) return;
-    if (message.type === "GET_STATUS") {
-      sendResponse(status());
-      return;
-    }
+  shared.installListener((message) => {
+    if (message.type === "GET_STATUS") return status();
     if (message.type === "HAULDESK_SCOUT_REQUEST") {
-      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse(shared.fail("DAT One", error instanceof Error ? error.message : "scout failed")));
-      return true;
+      return scout(message.payload || {}).catch((error) => shared.fail("DAT One", error instanceof Error ? error.message : "scout failed"));
     }
-    if (message.type === "SYNC_VISIBLE_LOADS") {
-      sendResponse(visibleLoads());
-    }
+    if (message.type === "SYNC_VISIBLE_LOADS") return visibleLoads();
+    return undefined;
   });
 
   watchSession();

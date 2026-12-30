@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.12";
+  const VERSION = "1.0.13";
   let previousAlive = false;
   try {
     previousAlive = typeof window.__hauldeskBridgeLive === "function" && window.__hauldeskBridgeLive() === true;
@@ -9,6 +9,9 @@
   if (window.__hauldeskBridgeVersion === VERSION && previousAlive) {
     window.postMessage({ source: "hauldesk-bridge", type: "HAULDESK_EXTENSION_READY" }, window.location.origin);
     return;
+  }
+  if (typeof window.__hauldeskBridgeCleanup === "function") {
+    try { window.__hauldeskBridgeCleanup(); } catch { /* previous bridge listener already gone */ }
   }
   window.__hauldeskBridgeVersion = VERSION;
   window.__hauldeskExtVersion = VERSION;
@@ -127,11 +130,15 @@
     });
   }, true);
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  function onBridgeMessage(message, _sender, sendResponse) {
     if (!message || (message.type !== "HAULDESK_EXTENSION_LOADS" && message.type !== "HAULDESK_BOARD_STATUS")) return;
     deliver(message.type, message.payload || {});
     sendResponse({ ok: true });
-  });
+  }
+  chrome.runtime.onMessage.addListener(onBridgeMessage);
+  window.__hauldeskBridgeCleanup = () => {
+    try { chrome.runtime.onMessage.removeListener(onBridgeMessage); } catch { /* extension context may already be gone */ }
+  };
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes[STORE_KEY] || !changes[STORE_KEY].newValue) return;

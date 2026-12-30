@@ -896,16 +896,78 @@
     const named = [...document.querySelectorAll(`input[name="${name}"]`)].find((el) => visible(el) && !el.disabled);
     if (named) return named;
     const words = which === "origin"
-      ? /pickup location|pickup|\borigin\b|\bfrom\b|city,\s*state/i
-      : /delivery location|delivery|destination|dropoff|\bto\b|city,\s*state/i;
+      ? /pickup location|pickup|\borigin\b|\bfrom\b/i
+      : /delivery location|delivery|destination|drop-?off|going to|unload|\bto\b/i;
+    const other = which === "origin" ? "deliveryLocations" : "pickupLocations";
     const labeled = [...document.querySelectorAll("input, textarea")].find((el) => {
-      if (!visible(el) || el.disabled) return false;
+      if (!visible(el) || el.disabled || el.getAttribute("name") === other) return false;
       const blob = `${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${el.name || ""} ${(el.parentElement && el.parentElement.innerText) || ""}`;
       return words.test(blob);
     });
     if (labeled) return labeled;
     const label = which === "origin" ? "pickup" : "delivery";
-    return fieldNear(label) || fieldNear(which === "origin" ? "origin" : "destination") || fieldNear(which === "origin" ? "pickup location" : "delivery location");
+    const near = fieldNear(label) || fieldNear(which === "origin" ? "origin" : "destination") || fieldNear(which === "origin" ? "pickup location" : "delivery location");
+    if (near && near.getAttribute("name") === other) return null;
+    return near;
+  }
+
+  function locationEditorOpen() {
+    const tabs = [...document.querySelectorAll('[role="tab"], button')].filter((el) => visible(el) && /^(pickup|delivery|drop-?off)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()));
+    if (tabs.some((el) => /^pickup$/i.test((el.innerText || "").trim())) && tabs.some((el) => /^(delivery|drop-?off)$/i.test((el.innerText || "").trim()))) return true;
+    return [...document.querySelectorAll('input[name="pickupLocations"], input[name="deliveryLocations"]')].some((el) => visible(el) && Boolean(el.closest('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"], [class*="LoadBoardMultiLocation"]')));
+  }
+
+  async function switchLocationTab(which) {
+    const wanted = which === "origin" ? /^(pickup|origin|from)$/i : /^(delivery|destination|drop-?off|dropoff)$/i;
+    const tab = [...document.querySelectorAll('[role="tab"], button, [role="button"]')].find((el) => visible(el) && wanted.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()));
+    if (!tab) return;
+    const selected = tab.getAttribute("aria-selected") === "true" || /\b(selected|active|Mui-selected)\b/i.test(String(tab.className || ""));
+    if (selected) return;
+    pointerClick(tab);
+    await sleep(250);
+  }
+
+  function askCloseEditor() {
+    const requestId = `ts-close-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, 5000);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
+        if (event.data.type !== "TS_CLOSE_PLACE_RESULT" || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-ts-replay",
+        hookVersion: "1.0.13",
+        type: "TS_CLOSE_PLACE",
+        requestId,
+      }, window.location.origin);
+    });
+  }
+
+  async function closeLocationEditor() {
+    const hooked = await askCloseEditor();
+    if (hooked && hooked.ok && !locationEditorOpen()) return true;
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline && locationEditorOpen()) {
+      const popover = [...document.querySelectorAll('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"], [class*="LoadBoardMultiLocation"]')].find((el) => visible(el));
+      const scope = popover || document;
+      const apply = [...scope.querySelectorAll("button, [role=button]")].find((el) => visible(el) && /^(apply|done|save|update|search)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()));
+      if (apply) pointerClick(apply);
+      else {
+        const neutral = [...document.querySelectorAll("h1, h2, header")].find((el) => visible(el) && !el.closest('[role="dialog"], [class*="Popover"], [class*="popover"]'));
+        if (neutral) pointerClick(neutral);
+        pressKey(document.activeElement || document.body, "Escape");
+      }
+      await sleep(200);
+    }
+    return !locationEditorOpen();
   }
 
   function locationRoot(which) {
@@ -948,7 +1010,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.12",
+        hookVersion: "1.0.13",
         type: "TS_FILL_PLACE",
         requestId,
         which,
@@ -1034,18 +1096,25 @@
     const hooked = await askPlace(which, value);
     if (hooked && hooked.ok) return true;
     if (hooked && hooked.reason) lastPlaceReason = String(hooked.reason);
+    await switchLocationTab(which);
+    if (locationStuck(which, query.city, query.state)) return true;
     let input = locationInput(which);
     if (!input) {
-      const triggerWords = which === "origin" ? /pickup location|pickup|\borigin\b|\bfrom\b/i : /delivery location|delivery|destination|dropoff|\bto\b/i;
+      const triggerWords = which === "origin" ? /pickup location|pickup|\borigin\b|\bfrom\b/i : /delivery location|delivery|destination|drop-?off|\bto\b/i;
       const trigger = [...document.querySelectorAll('button, [role="button"], [role="combobox"]')].find((el) => visible(el) && triggerWords.test(controlLabel(el)));
       if (trigger) {
         pointerClick(trigger);
         await sleep(300);
+        await switchLocationTab(which);
         input = locationInput(which);
       }
     }
     if (!input) {
       lastPlaceReason = lastPlaceReason || (which === "origin" ? "no Origin input found" : "no Destination input found");
+      return false;
+    }
+    if (which === "destination" && input.getAttribute("name") === "pickupLocations") {
+      lastPlaceReason = "Destination stayed on the Pickup input";
       return false;
     }
     if (locationStuck(which, query.city, query.state) && !input.value) return true;
@@ -1292,6 +1361,7 @@
     const labels = trailerLabels(filters || {});
     lastTrailerReport = { seen: [], selected: [], wanted: labels.slice() };
     if (!labels.length) return true;
+    if (locationEditorOpen() && !(await closeLocationEditor())) return false;
     if (labels.length === 1 && labels[0] !== "ALL" && trailerText() === labels[0]) {
       lastTrailerReport.seen = [labels[0]];
       lastTrailerReport.selected = [labels[0]];
@@ -1445,6 +1515,9 @@
     } else {
       await pickLocation("destination", "");
     }
+    if (!(await closeLocationEditor())) {
+      notes.push("TruckSmarter location editor stayed open.");
+    }
     if (filters.destination && filters.destDeadhead && !(fillLabeled("dh-d", filters.destDeadhead) || fillLabeled("destination radius", filters.destDeadhead) || fillLabeled("delivery radius", filters.destDeadhead))) {
       notes.push("DH-D stayed at the TruckSmarter default.");
     }
@@ -1505,7 +1578,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.12",
+        hookVersion: "1.0.13",
         type,
         requestId,
         filters: filters || {},
@@ -1566,16 +1639,6 @@
       return { loads, meta: lastCapture, note };
     }
     const notes = [];
-    if (filters.origin && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
-      const pickup = await pickLocation("origin", filters.origin);
-      if (!pickup) {
-        return {
-          loads: [],
-          needsFocus: true,
-          note: "TruckSmarter autocomplete did not open in the background tab.",
-        };
-      }
-    }
     notes.push(...await fillFilters(filters || {}));
     if (replay && replay.reason && replay.reason !== "no-template" && replay.reason !== "filters-unmapped") {
       notes.unshift(String(replay.reason));
@@ -1653,19 +1716,13 @@
     return { loads, meta: lastCapture, note };
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || !message.type) return;
-    if (message.type === "GET_STATUS") {
-      sendResponse(status());
-      return;
-    }
+  shared.installListener((message) => {
+    if (message.type === "GET_STATUS") return status();
     if (message.type === "HAULDESK_SCOUT_REQUEST") {
-      scout(message.payload || {}).then(sendResponse).catch((error) => sendResponse(shared.fail("TruckSmarter", error instanceof Error ? error.message : "scout failed")));
-      return true;
+      return scout(message.payload || {}).catch((error) => shared.fail("TruckSmarter", error instanceof Error ? error.message : "scout failed"));
     }
-    if (message.type === "SYNC_VISIBLE_LOADS") {
-      sendResponse(visibleLoads());
-    }
+    if (message.type === "SYNC_VISIBLE_LOADS") return visibleLoads();
+    return undefined;
   });
 
   watchSession();

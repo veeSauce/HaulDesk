@@ -101,7 +101,8 @@ function sleep(ms) {
 }
 
 const BOARD_TIMEOUT_MS = 28000;
-const EXT_VERSION = "1.0.12";
+const EXT_VERSION = "1.0.13";
+const tabScoutFlights = new Map();
 
 function withTimeout(promise, ms, label) {
   let timer = 0;
@@ -130,17 +131,36 @@ async function reportProgress(requestId, note) {
 
 async function scoutBoardTab(tab, type, payload, label) {
   const requestId = payload && payload.requestId ? String(payload.requestId) : "";
-  if (type === "HAULDESK_SCOUT_REQUEST") await reportProgress(requestId, `Scouting ${label}…`);
-  let result = await withTimeout(sendTab(tab.id, { type, payload: payload || {} }), BOARD_TIMEOUT_MS, label);
-  const retry = type === "HAULDESK_SCOUT_REQUEST" && result && result.needsFocus && !(payload && payload.focusedRetry);
-  if (!retry) return result;
-  await reportProgress(requestId, `Retrying ${label} in the background tab…`);
-  result = await withTimeout(
-    sendTab(tab.id, { type, payload: { ...(payload || {}), focusedRetry: true } }),
-    BOARD_TIMEOUT_MS,
-    label,
-  );
-  return result;
+  const flightKey = `${tab.id}|${type}|${requestId}|${payload && payload.focusedRetry ? "retry" : "first"}`;
+  if (tabScoutFlights.has(flightKey)) return tabScoutFlights.get(flightKey);
+  const run = (async () => {
+    if (type === "HAULDESK_SCOUT_REQUEST") await reportProgress(requestId, `Scouting ${label}…`);
+    let result = await withTimeout(sendTab(tab.id, { type, payload: payload || {} }), BOARD_TIMEOUT_MS, label);
+    const retry = type === "HAULDESK_SCOUT_REQUEST" && result && result.needsFocus && !(payload && payload.focusedRetry);
+    if (!retry) return result;
+    await reportProgress(requestId, `Retrying ${label} in the background tab…`);
+    result = await withTimeout(
+      sendTab(tab.id, { type, payload: { ...(payload || {}), focusedRetry: true } }),
+      BOARD_TIMEOUT_MS,
+      label,
+    );
+    return result;
+  })();
+  tabScoutFlights.set(flightKey, run);
+  try {
+    return await run;
+  } finally {
+    tabScoutFlights.delete(flightKey);
+  }
+}
+
+async function firstBoardTab(tabs, liveOnly) {
+  for (const tab of tabs) {
+    if (!liveOnly) return tab;
+    const status = await sendTab(tab.id, { type: "GET_STATUS" });
+    if (status && status.live) return tab;
+  }
+  return null;
 }
 
 async function collectFromBoards(type, payload) {
@@ -163,84 +183,47 @@ async function collectFromBoards(type, payload) {
   const wantDat = !payload || !Array.isArray(payload.boards) || payload.boards.includes("dat");
 
   if (wantTt && snapshot.truckerToolsLive) {
-    const tabs = await queryTabs(isTtUrl);
-    for (const tab of tabs) {
-      const status = await sendTab(tab.id, { type: "GET_STATUS" });
-      if (!status || !status.live) continue;
-      const result = await scoutBoardTab(tab, type, payload || {}, "Trucker Tools");
-      take(result);
-      break;
-    }
+    const tab = await firstBoardTab(await queryTabs(isTtUrl), true);
+    if (tab) take(await scoutBoardTab(tab, type, payload || {}, "Trucker Tools"));
   } else if (wantTt && snapshot.truckerToolsOpen) {
-    const tabs = await queryTabs(isTtUrl);
-    let asked = false;
-    for (const tab of tabs) {
-      const result = await scoutBoardTab(tab, type, payload || {}, "Trucker Tools");
-      if (!result) continue;
-      asked = true;
-      take(result);
-      break;
-    }
-    if (!asked) notes.push("Trucker Tools is open, but the tab did not answer. Reload the Trucker Tools tab and try again.");
+    const tab = await firstBoardTab(await queryTabs(isTtUrl), false);
+    const result = tab ? await scoutBoardTab(tab, type, payload || {}, "Trucker Tools") : null;
+    if (result) take(result);
+    else notes.push("Trucker Tools is open, but the tab did not answer. Reload the Trucker Tools tab and try again.");
   } else if (wantTt) {
     notes.push(snapshot.truckerToolsNote);
   }
 
   if (wantTs && snapshot.truckSmarterLive) {
-    const tabs = await queryTabs(isTsUrl);
-    for (const tab of tabs) {
-      const status = await sendTab(tab.id, { type: "GET_STATUS" });
-      if (!status || !status.live) continue;
+    const tab = await firstBoardTab(await queryTabs(isTsUrl), true);
+    if (tab) {
       let result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter");
       if (!result) {
         await sleep(1200);
         result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter");
       }
       take(result);
-      break;
     }
   } else if (wantTs && snapshot.truckSmarterOpen) {
-    const tabs = await queryTabs(isTsUrl);
-    let asked = false;
-    for (const tab of tabs) {
-      const result = await scoutBoardTab(tab, type, payload || {}, "TruckSmarter");
-      if (!result) continue;
-      asked = true;
-      take(result);
-      break;
-    }
-    if (!asked) notes.push("TruckSmarter is open, but the tab did not answer. Reload the TruckSmarter tab and try again.");
+    const tab = await firstBoardTab(await queryTabs(isTsUrl), false);
+    const result = tab ? await scoutBoardTab(tab, type, payload || {}, "TruckSmarter") : null;
+    if (result) take(result);
+    else notes.push("TruckSmarter is open, but the tab did not answer. Reload the TruckSmarter tab and try again.");
   } else if (wantTs) {
     notes.push(snapshot.truckSmarterNote);
   }
 
   if (wantDat && snapshot.datLive) {
-    const tabs = await queryTabs(isDatAppUrl);
-    for (const tab of tabs) {
-      const status = await sendTab(tab.id, { type: "GET_STATUS" });
-      if (!status || !status.live) continue;
-      const result = await scoutBoardTab(tab, type, payload || {}, "DAT One");
-      take(result);
-      break;
-    }
+    const tab = await firstBoardTab(await queryTabs(isDatAppUrl), true);
+    if (tab) take(await scoutBoardTab(tab, type, payload || {}, "DAT One"));
   } else if (wantDat && snapshot.datOpen) {
     const tabs = await queryTabs(isDatUrl);
-    let asked = false;
-    for (const tab of tabs) {
-      const result = await scoutBoardTab(tab, type, payload || {}, "DAT One");
-      if (!result) {
-        if (/login\.dat\.com/i.test(tab.url || "")) {
-          asked = true;
-          notes.push("DAT One is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again.");
-          break;
-        }
-        continue;
-      }
-      asked = true;
-      take(result);
-      break;
-    }
-    if (!asked) notes.push(snapshot.datNote || "DAT One is open, but this tab is not signed in on Search Loads.");
+    const loginTab = tabs.find((tab) => /login\.dat\.com/i.test(tab.url || ""));
+    const tab = tabs.find((item) => !/login\.dat\.com/i.test(item.url || "")) || null;
+    const result = tab ? await scoutBoardTab(tab, type, payload || {}, "DAT One") : null;
+    if (result) take(result);
+    else if (loginTab) notes.push("DAT One is showing a login wall, so no loads were pulled. Sign in on that tab, then click Scout Live Loads again.");
+    else notes.push(snapshot.datNote || "DAT One is open, but this tab is not signed in on Search Loads.");
   } else if (wantDat) {
     notes.push(snapshot.datNote);
   }

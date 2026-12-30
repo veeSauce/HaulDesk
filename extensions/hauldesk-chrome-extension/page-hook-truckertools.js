@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.12";
+  const VERSION = "1.0.13";
   const REVISION = "capture";
   const STORE = "hauldeskTtLastSearch";
   if (window.__hauldeskTtHookVersion === VERSION && window.__hauldeskTtHookRevision === REVISION) return;
@@ -7,6 +7,9 @@
   if (window.__hauldeskTtOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTtOrigOpen;
   if (window.__hauldeskTtOrigSend) XMLHttpRequest.prototype.send = window.__hauldeskTtOrigSend;
   if (window.__hauldeskTtOrigHeader) XMLHttpRequest.prototype.setRequestHeader = window.__hauldeskTtOrigHeader;
+  if (typeof window.__hauldeskTtHookCleanup === "function") {
+    try { window.__hauldeskTtHookCleanup(); } catch { /* previous hook listener already gone */ }
+  }
   window.__hauldeskTtHookVersion = VERSION;
   window.__hauldeskTtHookRevision = REVISION;
   window.__hauldeskTtHook = true;
@@ -220,7 +223,7 @@
     return body;
   }
 
-  window.addEventListener("message", (event) => {
+  function onTtReplay(event) {
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-tt-replay" || event.data.hookVersion !== VERSION) return;
     if (event.data.type === "TT_TEMPLATE_STATUS") {
       window.postMessage({
@@ -295,5 +298,7 @@
         reason: error instanceof Error ? error.message : "Trucker Tools search replay failed.",
       }, window.location.origin);
     });
-  });
+  }
+  window.addEventListener("message", onTtReplay);
+  window.__hauldeskTtHookCleanup = () => window.removeEventListener("message", onTtReplay);
 })();

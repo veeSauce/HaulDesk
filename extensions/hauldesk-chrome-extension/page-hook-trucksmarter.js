@@ -1,10 +1,13 @@
 (() => {
-  const VERSION = "1.0.12";
+  const VERSION = "1.0.13";
   if (window.__hauldeskTsHookVersion === VERSION) return;
   if (typeof window.__hauldeskTsOrigFetch === "function") window.fetch = window.__hauldeskTsOrigFetch;
   if (window.__hauldeskTsOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTsOrigOpen;
   if (window.__hauldeskTsOrigSend) XMLHttpRequest.prototype.send = window.__hauldeskTsOrigSend;
   if (window.__hauldeskTsOrigHeader) XMLHttpRequest.prototype.setRequestHeader = window.__hauldeskTsOrigHeader;
+  if (typeof window.__hauldeskTsHookCleanup === "function") {
+    try { window.__hauldeskTsHookCleanup(); } catch { /* previous hook listener already gone */ }
+  }
   window.__hauldeskTsHookVersion = VERSION;
   window.__hauldeskTsHook = true;
   window.__hauldeskExtVersion = VERSION;
@@ -305,7 +308,7 @@
     return body;
   }
 
-  window.addEventListener("message", (event) => {
+  function onTsReplay(event) {
     if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-replay" || event.data.hookVersion !== VERSION) return;
     if (event.data.type === "TS_TEMPLATE_STATUS") {
       window.postMessage({
@@ -335,6 +338,26 @@
       }
       window.__hauldeskPlace.fill("trucksmarter", which, event.data.value || "").then(finish).catch((error) => {
         finish({ ok: false, reason: error instanceof Error ? error.message : "place selection failed" });
+      });
+      return;
+    }
+    if (event.data.type === "TS_CLOSE_PLACE") {
+      const requestId = event.data.requestId || "";
+      const finish = (result) => {
+        window.postMessage({
+          source: "hauldesk-ts-page",
+          type: "TS_CLOSE_PLACE_RESULT",
+          requestId,
+          ok: Boolean(result && result.ok),
+          reason: result && result.reason ? String(result.reason) : "",
+        }, window.location.origin);
+      };
+      if (!window.__hauldeskPlace || typeof window.__hauldeskPlace.close !== "function") {
+        finish({ ok: false, reason: "location editor stayed open" });
+        return;
+      }
+      window.__hauldeskPlace.close("trucksmarter").then(finish).catch((error) => {
+        finish({ ok: false, reason: error instanceof Error ? error.message : "location editor stayed open" });
       });
       return;
     }
@@ -380,5 +403,7 @@
         reason: error instanceof Error ? error.message : "TruckSmarter search replay failed.",
       }, window.location.origin);
     });
-  });
+  }
+  window.addEventListener("message", onTsReplay);
+  window.__hauldeskTsHookCleanup = () => window.removeEventListener("message", onTsReplay);
 })();
