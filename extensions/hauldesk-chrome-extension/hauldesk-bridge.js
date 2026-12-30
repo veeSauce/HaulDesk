@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.15";
+  const VERSION = "1.0.16";
   let previousAlive = false;
   try {
     previousAlive = typeof window.__hauldeskBridgeLive === "function" && window.__hauldeskBridgeLive() === true;

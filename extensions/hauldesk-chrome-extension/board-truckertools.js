@@ -610,7 +610,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type: "TT_FILL_PLACE",
         requestId,
         which,
@@ -800,7 +800,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type: "TT_SET_RADIUS",
         requestId,
         filters: filters || {},
@@ -829,6 +829,10 @@
   async function chooseEquipment(label) {
     const input = equipmentInput();
     if (!input) return false;
+    if (new RegExp(String(label).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(document.body.innerText || "") && /equipment type/i.test(document.body.innerText || "")) {
+      const selected = [...document.querySelectorAll(".MuiChip-root, .MuiAutocomplete-tag, [class*='chip']")].some((el) => visible(el) && new RegExp(String(label).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(el.innerText || ""));
+      if (selected) return true;
+    }
     input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     input.click();
     input.focus();
@@ -879,6 +883,7 @@
 
   async function setDateRange(start, end) {
     if (!start && !end) return false;
+    if (dateInputShows(start || end) && dateInputShows(end || start)) return true;
     const input = [...document.querySelectorAll("input")].find((el) => /MM\/DD\/YYYY/.test(el.placeholder || ""));
     if (!input) return false;
     input.click();
@@ -992,12 +997,32 @@
     }
   }
 
-  function radiusMatches(captured, requested, applied) {
+  function radiusInputValue(label) {
+    const input = [...document.querySelectorAll("input")].find((el) => {
+      if (!visible(el) || el.disabled) return false;
+      const labelled = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+      const blob = `${labelled ? labelled.innerText || "" : ""} ${el.getAttribute("aria-label") || ""} ${(el.closest(".MuiFormControl-root, div") && el.closest(".MuiFormControl-root, div").innerText) || ""}`;
+      return new RegExp(label, "i").test(blob);
+    });
+    return input && input.value !== "" ? Number(input.value) : null;
+  }
+
+  function radiusMatches(captured, requested, applied, domValue) {
     if (!requested) return true;
+    if (domValue != null && Number(domValue) === Number(requested)) return true;
     if (captured == null || captured === "") return false;
     if (Number(captured) === Number(requested)) return true;
     if (applied != null && Number(captured) === Number(applied)) return true;
     return false;
+  }
+
+  function dateInputShows(iso) {
+    if (!iso) return true;
+    const input = [...document.querySelectorAll("input")].find((el) => /MM\/DD\/YYYY/.test(el.placeholder || "") || /\d{1,2}\/\d{1,2}\/\d{4}/.test(el.value || ""));
+    if (!input) return false;
+    const [year, month, day] = String(iso).split("-");
+    const shown = String(input.value || "");
+    return shown.includes(`${month}/${day}/${year}`) || shown.includes(`${Number(month)}/${Number(day)}/${year}`);
   }
 
   function filterMismatch(filters, check, applied) {
@@ -1005,12 +1030,12 @@
     const misses = [];
     if (filters.origin && !check.originSet) misses.push("origin");
     if (filters.destination && !check.destinationSet) misses.push("destination");
-    if (filters.origin && filters.maxDeadhead && !radiusMatches(check.originRadius, filters.maxDeadhead, applied && applied.origin)) misses.push("DH-O");
-    if (filters.destination && filters.destDeadhead && !radiusMatches(check.destinationRadius, filters.destDeadhead, applied && applied.destination)) misses.push("DH-D");
-    if (filters.dateStart && check.dateStart !== filters.dateStart) misses.push("start date");
-    if (filters.dateEnd && check.dateEnd !== filters.dateEnd) misses.push("end date");
-    if (filters.maxWeightLbs && Number(check.weight) !== Number(filters.maxWeightLbs)) misses.push("weight");
-    if (filters.lengthFt && Number(check.length) !== Number(filters.lengthFt)) misses.push("length");
+    if (filters.origin && filters.maxDeadhead && !radiusMatches(check.originRadius, filters.maxDeadhead, applied && applied.origin, radiusInputValue("origin search radius"))) misses.push("DH-O");
+    if (filters.destination && filters.destDeadhead && !radiusMatches(check.destinationRadius, filters.destDeadhead, applied && applied.destination, radiusInputValue("destination search radius"))) misses.push("DH-D");
+    if (filters.dateStart && check.dateStart !== filters.dateStart && !dateInputShows(filters.dateStart)) misses.push("start date");
+    if (filters.dateEnd && check.dateEnd !== filters.dateEnd && !dateInputShows(filters.dateEnd)) misses.push("end date");
+    if (filters.maxWeightLbs && Number(check.weight) !== Number(filters.maxWeightLbs) && Number(radiusInputValue("max weight")) !== Number(filters.maxWeightLbs)) misses.push("weight");
+    if (filters.lengthFt && Number(check.length) !== Number(filters.lengthFt) && Number(radiusInputValue("max length")) !== Number(filters.lengthFt)) misses.push("length");
     const labels = equipmentLabels(filters);
     if (labels.length && (!check.truckTypes || !check.truckTypes.length)) misses.push("equipment");
     if (filters.equipmentAll && check.truckTypes && check.truckTypes.length) misses.push("equipment");
@@ -1052,7 +1077,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type,
         requestId,
         filters: filters || {},
@@ -1184,13 +1209,7 @@
       const destOk = !(filters.destination && filters.destDeadhead) || setNumberField("destination search radius", String(filters.destDeadhead));
       if (filters.maxWeightLbs) setNumberField("max weight", String(filters.maxWeightLbs));
       if (filters.lengthFt) setNumberField("max length", String(filters.lengthFt));
-      const drafted = originOk && destOk
-        ? await waitForDraftRadii(
-          filters.origin && filters.maxDeadhead ? filters.maxDeadhead : null,
-          filters.destination && filters.destDeadhead ? filters.destDeadhead : null,
-        )
-        : false;
-      if (!originOk || !destOk || !drafted) {
+      if (!originOk || !destOk) {
         const seen = (radiusResult && radiusResult.seen) || radiusControlSummary();
         const detail = (radiusResult && radiusResult.reason) || `radius controls: ${seen}`;
         const failed = shared.fail("Trucker Tools", `could not apply DH-O, DH-D (${detail})`);

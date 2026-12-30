@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.15";
+  const VERSION = "1.0.16";
   if (window.__hauldeskTsHookVersion === VERSION) return;
   if (typeof window.__hauldeskTsOrigFetch === "function") window.fetch = window.__hauldeskTsOrigFetch;
   if (window.__hauldeskTsOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTsOrigOpen;

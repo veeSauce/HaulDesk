@@ -1,6 +1,6 @@
 (() => {
-  const VERSION = "1.0.15";
-  const REVISION = "live-form-selectors";
+  const VERSION = "1.0.16";
+  const REVISION = "verify-visible-controls";
   if (window.__hauldeskPlace && window.__hauldeskPlace.version === VERSION && window.__hauldeskPlace.revision === REVISION) return;
 
   const STATE_NAMES = {
@@ -359,13 +359,22 @@
       const host = button.parentElement;
       if (host && host !== stack && !found.includes(host)) found.push(host);
     }
-    for (const span of stack.querySelectorAll("span[class*='DallasText_root'], span[class*='DallasText'], .chip, [class*='chip'], [class*='Chip']")) {
-      if (input && (span === input || span.contains(input))) continue;
+    for (const span of stack.querySelectorAll("span[class*='DallasText_root'], span[class*='DallasText'], span, .chip, [class*='chip'], [class*='Chip']")) {
+      if (input && (span === input || span.contains(input) || input.contains(span))) continue;
+      if (input && (input.compareDocumentPosition(span) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
       const text = textOf(span);
       if (!text || /^(pickup|delivery|origin|destination)\b/i.test(text)) continue;
       if (!/,\s*[A-Z]{2}\b/.test(text) && !span.querySelector("button[class*='removeTagButton']")) continue;
       if (found.some((node) => node.contains(span) || span.contains(node))) continue;
       found.push(span);
+    }
+    if (!found.length && input) {
+      let sibling = input.previousElementSibling;
+      while (sibling) {
+        const text = textOf(sibling);
+        if (/,\s*[A-Z]{2}\b/.test(text) && !/^(pickup|delivery)\b/i.test(text)) found.push(sibling);
+        sibling = sibling.previousElementSibling;
+      }
     }
     return found;
   }
@@ -538,14 +547,12 @@
     const input = board === "truckertools" ? ttInput(which) : tsInput(which);
     if (!kept(board, which, city, state)) return false;
     if (board === "trucksmarter") {
-      const value = String(input && input.value || "").trim();
-      if (value) return false;
-      if (tsListboxOpen(which)) return false;
       const selected = tsSelectedText(which);
       const cities = selected.match(/[A-Za-z][A-Za-z .'-]*,\s*[A-Z]{2}\b/g) || [];
       if (cities.length > 1) return false;
       if (selected) return placeMatches(selected, city, state);
-      return placeMatches(fieldText(board, which), city, state);
+      const value = String(input && input.value || "").trim();
+      return !value && placeMatches(fieldText(board, which), city, state);
     }
     const value = String(input && input.value || "");
     const hits = city ? (value.toLowerCase().match(new RegExp(city.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) || []) : [];
@@ -633,8 +640,8 @@
   async function clearStrayPlaceText(board, which) {
     const input = board === "truckertools" ? ttInput(which) : tsInput(which);
     if (!input || !String(input.value || "").trim()) return input;
-    if (board === "trucksmarter" && (placeChipPresent(board, which, input) || tsSelectedNodes(which).length)) {
-      await clearInputText(input);
+    if (board === "trucksmarter") {
+      return input;
     } else if (board === "truckertools") {
       const value = String(input.value || "");
       const city = value.split(",")[0].trim();
@@ -760,10 +767,13 @@
       if (kept(board, which, query.city, query.state)) break;
       await sleep(150);
     }
-    await clearStrayPlaceText(board, which);
+    if (board !== "trucksmarter") await clearStrayPlaceText(board, which);
     await dismissPlaceMenu(board, which);
     if (placeClean(board, which, query.city, query.state) || (board === "truckertools" && kept(board, which, query.city, query.state))) {
       return { ok: true, reason: "", value: fieldText(board, which) };
+    }
+    if (board === "trucksmarter" && placeMatches(tsSelectedText(which) || fieldText(board, which), query.city, query.state) && tsSelectedText(which)) {
+      return { ok: true, reason: "", value: tsSelectedText(which) };
     }
     const typedInput = board === "truckertools" ? ttInput(which) : tsInput(which);
     if (board === "truckertools" && typedInput && placeMatches(typedInput.value, query.city, query.state)) {
@@ -1025,16 +1035,20 @@
         setTtNumber(length, filters.lengthFt);
       } else if (length) setTtNumber(length, filters.lengthFt);
     }
-    const drafted = await waitForTtDraft({
-      origin: origin.applied,
-      destination: destination.applied,
-      weight: null,
-      length: null,
-    });
     const originInput = ttRadiusInput("origin");
     const destInput = ttRadiusInput("destination");
-    const originOk = !originMiles || (origin.ok && drafted.ok && (!originInput || Number(originInput.value) === Number(origin.applied || originMiles)));
-    const destOk = !destMiles || (destination.ok && drafted.ok && (!destInput || Number(destInput.value) === Number(destination.applied || destMiles)));
+    const originDom = Boolean(originInput && Number(originInput.value) === Number(originMiles));
+    const destDom = Boolean(destInput && Number(destInput.value) === Number(destMiles));
+    const drafted = (originDom || !originMiles) && (destDom || !destMiles)
+      ? { ok: true, draft: ttDraftRadius() }
+      : await waitForTtDraft({
+        origin: origin.applied,
+        destination: destination.applied,
+        weight: null,
+        length: null,
+      });
+    const originOk = !originMiles || originDom || (origin.ok && drafted.ok && (!originInput || Number(originInput.value) === Number(origin.applied || originMiles)));
+    const destOk = !destMiles || destDom || (destination.ok && drafted.ok && (!destInput || Number(destInput.value) === Number(destination.applied || destMiles)));
     const seen = `${ttRadiusSummary()}; draft ${drafted.draft ? `${drafted.draft.origin ?? "empty"}/${drafted.draft.destination ?? "empty"}` : "unreadable"}`;
     if (originOk && destOk) {
       return {
@@ -1048,7 +1062,7 @@
     const misses = [];
     if (!originOk) misses.push("DH-O");
     if (!destOk) misses.push("DH-D");
-    const detail = [origin.reason, destination.reason, drafted.ok ? "" : "search draft did not keep the radius"].filter(Boolean).join("; ");
+    const detail = [origin.reason, destination.reason, drafted.ok || originDom || destDom ? "" : "search draft did not keep the radius"].filter(Boolean).join("; ");
     return {
       ok: false,
       reason: `${misses.join(", ")} did not apply${detail ? ` (${detail})` : ""} (radius controls: ${seen})`,

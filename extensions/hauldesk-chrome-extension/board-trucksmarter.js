@@ -984,7 +984,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type: "TS_CLOSE_PLACE",
         requestId,
       }, window.location.origin);
@@ -1039,25 +1039,49 @@
     return Boolean(text.includes(city.toLowerCase()) && (!state || text.includes(state.toLowerCase()) || (stateName && text.includes(stateName))));
   }
 
-  function locationClean(which, city, state) {
-    if (!locationStuck(which, city, state)) return false;
-    const input = locationInput(which);
-    const value = String(input && input.value || "").trim();
-    if (value) return false;
-    if (locationListboxOpen(which)) return false;
+  function locationSelectedText(which) {
     const root = locationRoot(which);
-    const chips = root ? [...root.querySelectorAll(".chip, [class*='chip'], [class*='Chip'], [class*='tag'], [class*='Tag']")] : [];
-    if (chips.length > 1) return false;
-    const removes = root ? [...root.querySelectorAll("button, [role=button]")].filter((el) => visible(el) && /remove|clear|×/i.test(`${el.getAttribute("aria-label") || ""} ${el.innerText || ""}`)) : [];
-    if (removes.length > 1) return false;
-    const rootText = `${root ? root.innerText || root.textContent || "" : ""}`.toLowerCase();
-    const cityName = String(city || "").toLowerCase();
-    if (cityName && value && rootText.split(cityName).length > 2) return false;
-    if (chips.length === 1) {
-      const chipText = (chips[0].innerText || chips[0].textContent || "").toLowerCase();
-      if (!chipText.includes(cityName)) return false;
+    const input = locationInput(which);
+    if (!root) return "";
+    const stack = root.querySelector("[class*='LoadBoardMultiLocationCombobox_InternalUseOnly_stack'], [class*='InternalUseOnly_stack']") || root;
+    const bits = [];
+    const nodes = [...stack.querySelectorAll("span, [data-selected], [class*='chip'], [class*='Chip'], [class*='tag'], [class*='Tag']")];
+    for (const node of nodes) {
+      if (input && (node === input || node.contains(input) || input.contains(node))) continue;
+      if (input && (input.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      const text = (node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+      if (!text || /^(pickup|delivery|origin|destination)\b/i.test(text)) continue;
+      if (!/,\s*[A-Z]{2}\b/i.test(text)) continue;
+      if (bits.some((bit) => bit.includes(text) || text.includes(bit))) continue;
+      bits.push(text);
     }
-    return true;
+    if (!bits.length && input) {
+      let sibling = input.previousElementSibling;
+      while (sibling) {
+        const text = (sibling.innerText || sibling.textContent || "").replace(/\s+/g, " ").trim();
+        if (/,\s*[A-Z]{2}\b/i.test(text)) bits.push(text);
+        sibling = sibling.previousElementSibling;
+      }
+    }
+    return bits.join(" ");
+  }
+
+  function locationMatches(text, city, state) {
+    const value = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const cityName = String(city || "").toLowerCase();
+    if (!cityName || !value.includes(cityName)) return false;
+    if (!state) return true;
+    const code = String(state).toLowerCase();
+    const stateName = { il: "illinois", ga: "georgia", tx: "texas", ca: "california", fl: "florida", ny: "new york", oh: "ohio", pa: "pennsylvania", mi: "michigan" }[code] || "";
+    return new RegExp(`\\b${code}\\b`).test(value) || (stateName && value.includes(stateName));
+  }
+
+  function locationClean(which, city, state) {
+    const selected = locationSelectedText(which);
+    const cities = selected.match(/[A-Za-z][A-Za-z .'-]*,\s*[A-Z]{2}\b/g) || [];
+    if (cities.length > 1) return false;
+    if (selected) return locationMatches(selected, city, state);
+    return false;
   }
 
   let lastPlaceReason = "";
@@ -1079,7 +1103,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type,
         requestId,
         ...(payload || {}),
@@ -1104,7 +1128,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type: "TS_FILL_PLACE",
         requestId,
         which,
@@ -1213,18 +1237,12 @@
     }
     const hooked = await askPlace(which, value);
     if (hooked && hooked.ok) {
-      await clearStrayLocationText(which);
-      if (locationClean(which, query.city, query.state) || locationStuck(which, query.city, query.state)) {
-        if (locationClean(which, query.city, query.state)) return true;
-      }
+      if (locationClean(which, query.city, query.state)) return true;
     }
     if (hooked && hooked.reason) lastPlaceReason = String(hooked.reason);
     await switchLocationTab(which);
     if (locationClean(which, query.city, query.state)) return true;
-    if (locationStuck(which, query.city, query.state)) {
-      await clearStrayLocationText(which);
-      if (locationClean(which, query.city, query.state)) return true;
-    }
+    if (locationClean(which, query.city, query.state)) return true;
     let input = locationInput(which);
     if (!input) {
       const triggerWords = which === "origin" ? /pickup location|pickup|\borigin\b|\bfrom\b/i : /delivery location|delivery|destination|drop-?off|\bto\b/i;
@@ -1262,7 +1280,6 @@
       pressKey(input, "Enter");
       await sleep(300);
     }
-    await clearStrayLocationText(which);
     pressKey(locationInput(which) || document.body, "Escape");
     await sleep(120);
     const stuck = locationClean(which, query.city, query.state);
@@ -1539,7 +1556,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type: "TS_SET_TRAILER",
         requestId,
         labels: labels || [],
@@ -1560,6 +1577,11 @@
     lastTrailerReport = { seen: [], selected: [], wanted: labels.slice() };
     lastTrailerReason = "";
     if (!labels.length) return true;
+    if (trailerDisplayMatches(labels)) {
+      lastTrailerReport.seen = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
+      lastTrailerReport.selected = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
+      return true;
+    }
     if ((locationEditorOpen() || locationMenuOpen() || locationListboxOpen("origin") || locationListboxOpen("destination")) && !(await closeLocationEditor())) return false;
     if (locationListboxOpen("origin") || locationListboxOpen("destination")) {
       lastTrailerReason = "location listbox stayed open";
@@ -1773,7 +1795,10 @@
       clickNamed("edit search") || clickNamed("new search");
     }
     await waitForSearchForm();
+    let originReason = "";
+    let destinationReason = "";
     if (filters.origin && !(await pickLocation("origin", filters.origin))) {
+      originReason = lastPlaceReason;
       notes.push("Pickup city was not selected on TruckSmarter.");
     }
     const chips = await askTs("TS_SET_CHIPS", "TS_SET_CHIPS_RESULT", { filters });
@@ -1781,7 +1806,10 @@
       notes.push("DH-O stayed at the TruckSmarter default.");
     }
     if (filters.destination) {
-      if (!(await pickLocation("destination", filters.destination))) notes.push("Delivery city was not selected on TruckSmarter.");
+      if (!(await pickLocation("destination", filters.destination))) {
+        destinationReason = lastPlaceReason;
+        notes.push("Delivery city was not selected on TruckSmarter.");
+      }
     } else {
       await pickLocation("destination", "");
     }
@@ -1805,6 +1833,8 @@
       const dated = (hookedDate && hookedDate.ok) || await fillTsDate(filters.dateStart || filters.dateEnd, filters.dateEnd || filters.dateStart);
       if (!dated) notes.push("TruckSmarter date range stayed at the board default.");
     }
+    notes.originReason = originReason;
+    notes.destinationReason = destinationReason;
     return notes;
   }
 
@@ -1849,7 +1879,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.15",
+        hookVersion: "1.0.16",
         type,
         requestId,
         filters: filters || {},
@@ -1910,7 +1940,8 @@
       return { loads, meta: lastCapture, note };
     }
     const notes = [];
-    notes.push(...await fillFilters(filters || {}));
+    const filled = await fillFilters(filters || {});
+    notes.push(...filled);
     if (replay && replay.reason && replay.reason !== "no-template" && replay.reason !== "filters-unmapped") {
       notes.unshift(String(replay.reason));
     }
@@ -1931,13 +1962,13 @@
     }
     if (filters.origin && !pickupReady) {
       scoutArmed = false;
-      const failed = shared.fail("TruckSmarter", `could not select Origin "${filters.origin}" (${lastPlaceReason || "no Origin input found"})`);
+      const failed = shared.fail("TruckSmarter", `could not select Origin "${filters.origin}" (${filled.originReason || "Origin field did not keep the selected city"})`);
       pushLoads([], activeRequestId, "none", "scout", failed.note);
       return failed;
     }
     if (filters.destination && !deliveryReady) {
       scoutArmed = false;
-      const failed = shared.fail("TruckSmarter", `could not select Destination "${filters.destination}" (${lastPlaceReason || "no Destination input found"})`);
+      const failed = shared.fail("TruckSmarter", `could not select Destination "${filters.destination}" (${filled.destinationReason || "Destination field did not keep the selected city"})`);
       pushLoads([], activeRequestId, "none", "scout", failed.note);
       return failed;
     }

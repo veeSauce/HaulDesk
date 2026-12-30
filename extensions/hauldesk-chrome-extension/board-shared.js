@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.15";
+  const VERSION = "1.0.16";
   if (globalThis.HaulDeskBoard && globalThis.HaulDeskBoard.version === VERSION) return;
 
   const UI_WORDS = /\b(load board|my loads|broker directory|carrier team|refresh|search|filter|trailer type|sign in|log in|log out|sign out|pickup tbd|sort recommended|recommended)\b/i;
