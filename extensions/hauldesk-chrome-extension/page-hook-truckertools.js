@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.14";
+  const VERSION = "1.0.15";
   const REVISION = "capture";
   const STORE = "hauldeskTtLastSearch";
   if (window.__hauldeskTtHookVersion === VERSION && window.__hauldeskTtHookRevision === REVISION) return;

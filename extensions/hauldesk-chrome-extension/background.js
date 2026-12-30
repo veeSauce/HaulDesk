@@ -101,7 +101,7 @@ function sleep(ms) {
 }
 
 const BOARD_TIMEOUT_MS = 28000;
-const EXT_VERSION = "1.0.14";
+const EXT_VERSION = "1.0.15";
 const tabScoutFlights = new Map();
 
 function withTimeout(promise, ms, label) {

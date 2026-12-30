@@ -818,16 +818,27 @@
     return [...document.querySelectorAll("input, textarea")].find((el) => visible(el) && !el.disabled && new RegExp(label, "i").test(`${el.placeholder || ""} ${el.getAttribute("aria-label") || ""} ${el.name || ""}`)) || null;
   }
 
-  function fillLabeled(label, value) {
+  async function fillLabeled(label, value) {
     if (value == null || value === "") return false;
     const input = fieldNear(label);
     if (!input) return false;
+    if (String(input.value || "").trim() === String(value).trim()) return true;
+    const root = input.closest("label, div, section, form") || input.parentElement;
+    if (root) await shared.clearFieldChips(root, sleep);
+    const clear = root && [...root.querySelectorAll("button, [role=button]")].find((el) => visible(el) && /clear|remove|×/i.test(`${el.getAttribute("aria-label") || ""} ${el.innerText || ""}`));
+    if (clear) {
+      pointerClick(clear);
+      await sleep(120);
+    }
     input.focus();
+    shared.clearInputValue(input);
+    if (input.value) shared.clearInputValue(input);
+    if (input.value) return false;
     setNativeValue(input, String(value));
     input.dispatchEvent(new InputEvent("input", { bubbles: true, data: String(value), inputType: "insertText" }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
     input.dispatchEvent(new Event("blur", { bubbles: true }));
-    return true;
+    return String(input.value || "") === String(value) || Boolean(input.value);
   }
 
   function clickNamed(label) {
@@ -838,6 +849,11 @@
   }
 
   function clickSearch() {
+    const exact = document.querySelector("[class*='LoadBoardSearchForm_submitButtonContainer'] button[type='submit'], form[class*='LoadBoardSearchForm'] button[type='submit']");
+    if (exact && visible(exact)) {
+      pointerClick(exact);
+      return true;
+    }
     const button = [...document.querySelectorAll("button, [role=button]")].find((el) => {
       if (!visible(el)) return false;
       const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
@@ -894,7 +910,11 @@
 
   function locationInput(which) {
     const name = which === "origin" ? "pickupLocations" : "deliveryLocations";
-    const named = [...document.querySelectorAll(`input[name="${name}"]`)].find((el) => visible(el) && !el.disabled);
+    const labelClass = which === "origin" ? "LoadBoardSearchForm_pickup" : "LoadBoardSearchForm_delivery";
+    const label = document.querySelector(`label[class*="${labelClass}"], [class*="${labelClass}"]`);
+    const scoped = label && [...label.querySelectorAll(`input[name="${name}"][role="combobox"], input[name="${name}"]`)].find((el) => visible(el) && !el.disabled);
+    if (scoped) return scoped;
+    const named = [...document.querySelectorAll(`input[name="${name}"][role="combobox"], input[name="${name}"]`)].find((el) => visible(el) && !el.disabled);
     if (named) return named;
     const words = which === "origin"
       ? /pickup location|pickup|\borigin\b|\bfrom\b/i
@@ -906,16 +926,35 @@
       return words.test(blob);
     });
     if (labeled) return labeled;
-    const label = which === "origin" ? "pickup" : "delivery";
-    const near = fieldNear(label) || fieldNear(which === "origin" ? "origin" : "destination") || fieldNear(which === "origin" ? "pickup location" : "delivery location");
+    const fieldLabel = which === "origin" ? "pickup" : "delivery";
+    const near = fieldNear(fieldLabel) || fieldNear(which === "origin" ? "origin" : "destination") || fieldNear(which === "origin" ? "pickup location" : "delivery location");
     if (near && near.getAttribute("name") === other) return null;
     return near;
+  }
+
+  function locationListboxOpen(which) {
+    const input = locationInput(which);
+    if (input && input.getAttribute("aria-expanded") === "true") return true;
+    const id = input && input.getAttribute("aria-controls");
+    const list = id ? document.getElementById(id) : null;
+    return Boolean(list && visible(list));
+  }
+
+  function locationMenuOpen() {
+    if (locationListboxOpen("origin") || locationListboxOpen("destination")) return true;
+    return [...document.querySelectorAll('[role="listbox"], [role="option"], [class*="dallas-option-item"], [class*="DallasComboboxPopover"]')].some((el) => {
+      if (!visible(el)) return false;
+      const text = (el.innerText || el.textContent || "").replace(/\s+/g, " ");
+      if (/trailer type|\([A-Z0-9]+\)\s*(dry van|reefer|flatbed|box truck)/i.test(text)) return false;
+      return /search supports cities/i.test(text) || Boolean(el.closest('[class*="LoadBoardMultiLocation"], [class*="DallasComboboxPopover"], [class*="Popover"], [class*="popover"]'));
+    });
   }
 
   function locationEditorOpen() {
     const tabs = [...document.querySelectorAll('[role="tab"], button')].filter((el) => visible(el) && /^(pickup|delivery|drop-?off)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()));
     if (tabs.some((el) => /^pickup$/i.test((el.innerText || "").trim())) && tabs.some((el) => /^(delivery|drop-?off)$/i.test((el.innerText || "").trim()))) return true;
-    return [...document.querySelectorAll('input[name="pickupLocations"], input[name="deliveryLocations"]')].some((el) => visible(el) && Boolean(el.closest('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"], [class*="LoadBoardMultiLocation"]')));
+    if (locationMenuOpen()) return true;
+    return [...document.querySelectorAll('input[name="pickupLocations"], input[name="deliveryLocations"]')].some((el) => visible(el) && Boolean(el.closest('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"]')));
   }
 
   async function switchLocationTab(which) {
@@ -945,7 +984,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type: "TS_CLOSE_PLACE",
         requestId,
       }, window.location.origin);
@@ -959,7 +998,7 @@
     while (Date.now() < deadline && locationEditorOpen()) {
       const popover = [...document.querySelectorAll('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasSelectPopover"], [class*="LoadBoardMultiLocation"]')].find((el) => visible(el));
       const scope = popover || document;
-      const apply = [...scope.querySelectorAll("button, [role=button]")].find((el) => visible(el) && /^(apply|done|save|update|search)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()));
+      const apply = [...scope.querySelectorAll("button, [role=button]")].find((el) => visible(el) && /^(apply|done|save|update)$/i.test((el.innerText || el.textContent || "").replace(/\s+/g, " ").trim()));
       if (apply) pointerClick(apply);
       else {
         const neutral = [...document.querySelectorAll("h1, h2, header")].find((el) => visible(el) && !el.closest('[role="dialog"], [class*="Popover"], [class*="popover"]'));
@@ -974,7 +1013,8 @@
   function locationRoot(which) {
     const input = locationInput(which);
     if (!input) return null;
-    return input.closest("[class*='LoadBoardMultiLocationCombobox'], [class*='DallasFormControl'], form, section")
+    const labelClass = which === "origin" ? "LoadBoardSearchForm_pickup" : "LoadBoardSearchForm_delivery";
+    return input.closest(`[class*='${labelClass}'], [class*='LoadBoardMultiLocationCombobox'], label`)
       || input.parentElement?.parentElement
       || input.parentElement;
   }
@@ -985,6 +1025,13 @@
     return `${root ? root.innerText || root.textContent || "" : ""} ${input && input.value ? input.value : ""}`.replace(/\s+/g, " ").trim();
   }
 
+  function locationChipPresent(which) {
+    const root = locationRoot(which);
+    if (!root) return false;
+    const text = (root.innerText || root.textContent || "");
+    return /[×•]/.test(text) || Boolean(root.querySelector("[class*='chip'], [class*='Chip'], [class*='removeTagButton'], span[class*='DallasText'], [aria-label*='Remove'], [aria-label*='remove']"));
+  }
+
   function locationStuck(which, city, state) {
     const text = locationText(which).toLowerCase();
     if (!city) return !text || /anywhere|delivery|pickup/i.test(text);
@@ -992,7 +1039,53 @@
     return Boolean(text.includes(city.toLowerCase()) && (!state || text.includes(state.toLowerCase()) || (stateName && text.includes(stateName))));
   }
 
+  function locationClean(which, city, state) {
+    if (!locationStuck(which, city, state)) return false;
+    const input = locationInput(which);
+    const value = String(input && input.value || "").trim();
+    if (value) return false;
+    if (locationListboxOpen(which)) return false;
+    const root = locationRoot(which);
+    const chips = root ? [...root.querySelectorAll(".chip, [class*='chip'], [class*='Chip'], [class*='tag'], [class*='Tag']")] : [];
+    if (chips.length > 1) return false;
+    const removes = root ? [...root.querySelectorAll("button, [role=button]")].filter((el) => visible(el) && /remove|clear|×/i.test(`${el.getAttribute("aria-label") || ""} ${el.innerText || ""}`)) : [];
+    if (removes.length > 1) return false;
+    const rootText = `${root ? root.innerText || root.textContent || "" : ""}`.toLowerCase();
+    const cityName = String(city || "").toLowerCase();
+    if (cityName && value && rootText.split(cityName).length > 2) return false;
+    if (chips.length === 1) {
+      const chipText = (chips[0].innerText || chips[0].textContent || "").toLowerCase();
+      if (!chipText.includes(cityName)) return false;
+    }
+    return true;
+  }
+
   let lastPlaceReason = "";
+
+  function askTs(type, resultType, payload) {
+    const requestId = `ts-${type}-${Date.now()}`;
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => {
+        window.removeEventListener("message", onMessage);
+        resolve(null);
+      }, 12000);
+      function onMessage(event) {
+        if (event.source !== window || !event.data || event.data.source !== "hauldesk-ts-page") return;
+        if (event.data.type !== resultType || event.data.requestId !== requestId) return;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(event.data);
+      }
+      window.addEventListener("message", onMessage);
+      window.postMessage({
+        source: "hauldesk-ts-replay",
+        hookVersion: "1.0.15",
+        type,
+        requestId,
+        ...(payload || {}),
+      }, window.location.origin);
+    });
+  }
 
   function askPlace(which, value) {
     const requestId = `ts-place-${which}-${Date.now()}`;
@@ -1011,7 +1104,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type: "TS_FILL_PLACE",
         requestId,
         which,
@@ -1021,21 +1114,41 @@
   }
 
   async function clearLocation(which) {
-    const root = locationRoot(which);
-    if (root) {
-      const removers = [...root.querySelectorAll("button")].filter((el) => visible(el) && (/removeTagButton/i.test(el.className) || /remove|clear|delete/i.test(controlLabel(el) || el.getAttribute("aria-label") || "")));
-      for (const button of removers) {
-        pointerClick(button);
-        await sleep(120);
-      }
-    }
     let input = locationInput(which);
+    if (input) {
+      pointerClick(input);
+      input.focus();
+      await sleep(160);
+    }
+    const root = locationRoot(which);
+    for (let step = 0; step < 8; step += 1) {
+      const remove = root && [...root.querySelectorAll("button[class*='removeTagButton'], button[aria-label*='Remove'], button[aria-label*='remove']")].find((el) => visible(el));
+      if (!remove) break;
+      pointerClick(remove);
+      await sleep(120);
+    }
+    if (root) await shared.clearFieldChips(root, sleep);
+    input = locationInput(which) || input;
     if (!input) return;
     input.focus();
-    setNativeValue(input, "");
-    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "deleteContentBackward" }));
+    shared.clearInputValue(input);
     pressKey(input, "Backspace");
+    await sleep(80);
+    pressKey(input, "Backspace");
+    pressKey(input, "Delete");
     await sleep(150);
+    input = locationInput(which) || input;
+    if (input && input.value) shared.clearInputValue(input);
+  }
+
+  async function clearStrayLocationText(which) {
+    const input = locationInput(which);
+    if (!input || !String(input.value || "").trim()) return;
+    if (!locationChipPresent(which)) return;
+    shared.clearInputValue(input);
+    pressKey(input, "Escape");
+    input.blur();
+    await sleep(120);
   }
 
   function suggestionScore(text, city, state) {
@@ -1051,9 +1164,13 @@
     return -1;
   }
 
-  function suggestionNodes() {
+  function suggestionNodes(which) {
+    const input = which ? locationInput(which) : null;
+    const listId = input && input.getAttribute("aria-controls");
+    const list = listId ? document.getElementById(listId) : null;
+    const scope = list || document;
     const nodes = [
-      ...document.querySelectorAll('[role="option"], [role="listbox"] li, [role="listbox"] button, [role="listbox"] div, [class*="dallas-option-item"], [class*="DallasSelectPopover"] button, [class*="DallasSelectPopover"] [role="option"], .pac-container .pac-item, .MuiAutocomplete-option'),
+      ...scope.querySelectorAll('[role="option"], [class*="dallas-option-item"], [role="listbox"] [role="option"]'),
     ];
     const seen = new Set();
     return nodes.filter((el) => {
@@ -1066,10 +1183,10 @@
     });
   }
 
-  async function waitForSuggestion(city, state) {
+  async function waitForSuggestion(city, state, which) {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
-      const ranked = suggestionNodes()
+      const ranked = suggestionNodes(which)
         .map((el) => ({ el, score: suggestionScore(el.innerText || el.textContent || "", city, state) }))
         .filter((item) => item.score > 0)
         .sort((a, b) => b.score - a.score);
@@ -1095,10 +1212,19 @@
       return false;
     }
     const hooked = await askPlace(which, value);
-    if (hooked && hooked.ok) return true;
+    if (hooked && hooked.ok) {
+      await clearStrayLocationText(which);
+      if (locationClean(which, query.city, query.state) || locationStuck(which, query.city, query.state)) {
+        if (locationClean(which, query.city, query.state)) return true;
+      }
+    }
     if (hooked && hooked.reason) lastPlaceReason = String(hooked.reason);
     await switchLocationTab(which);
-    if (locationStuck(which, query.city, query.state)) return true;
+    if (locationClean(which, query.city, query.state)) return true;
+    if (locationStuck(which, query.city, query.state)) {
+      await clearStrayLocationText(which);
+      if (locationClean(which, query.city, query.state)) return true;
+    }
     let input = locationInput(which);
     if (!input) {
       const triggerWords = which === "origin" ? /pickup location|pickup|\borigin\b|\bfrom\b/i : /delivery location|delivery|destination|drop-?off|\bto\b/i;
@@ -1118,11 +1244,15 @@
       lastPlaceReason = "Destination stayed on the Pickup input";
       return false;
     }
-    if (locationStuck(which, query.city, query.state) && !input.value) return true;
+    if (locationClean(which, query.city, query.state)) return true;
     await clearLocation(which);
     input = locationInput(which) || input;
+    if (!input || input.value) {
+      lastPlaceReason = `${which === "origin" ? "Origin" : "Destination"} input did not clear before typing`;
+      return false;
+    }
     await typeInto(input, query.typed);
-    const match = await waitForSuggestion(query.city, query.state);
+    const match = await waitForSuggestion(query.city, query.state, which);
     if (match) pointerClick(match);
     await sleep(350);
     if (!locationStuck(which, query.city, query.state)) {
@@ -1132,7 +1262,10 @@
       pressKey(input, "Enter");
       await sleep(300);
     }
-    const stuck = locationStuck(which, query.city, query.state);
+    await clearStrayLocationText(which);
+    pressKey(locationInput(which) || document.body, "Escape");
+    await sleep(120);
+    const stuck = locationClean(which, query.city, query.state);
     if (!stuck && !lastPlaceReason) {
       const optionsOpen = Boolean(document.querySelector('[role="option"], [role="listbox"], .pac-item, [class*="dallas-option-item"]'));
       lastPlaceReason = optionsOpen ? `dropdown options did not match "${query.typed}"` : "no dropdown options appeared after typing";
@@ -1211,10 +1344,12 @@
   }
 
   function trailerControl() {
-    const named = [...document.querySelectorAll('[name="trailerTypes"], [data-name="trailerTypes"]')].find((el) => visible(el) && !trailerClearControl(el));
+    const button = [...document.querySelectorAll('button[role="combobox"][data-name="trailerTypes"], button[data-name="trailerTypes"]')].find((el) => visible(el) && !trailerClearControl(el));
+    if (button) return button;
+    const named = [...document.querySelectorAll('[data-name="trailerTypes"]')].find((el) => visible(el) && el.tagName !== "SELECT" && !trailerClearControl(el));
     if (named) {
-      const clickable = named.closest('[role="combobox"], [aria-haspopup], button, [role="button"]') || named;
-      if (!trailerClearControl(clickable)) return clickable;
+      const clickable = named.closest('button[role="combobox"], [role="combobox"], button, [role="button"]') || named;
+      if (clickable.tagName !== "SELECT" && !trailerClearControl(clickable)) return clickable;
     }
     const labeled = [...document.querySelectorAll("label, span, div, p, legend")].find((el) => visible(el) && /^\s*trailer types?\s*\*?\s*$/i.test((el.innerText || "").replace(/\s+/g, " ").trim()));
     if (labeled) {
@@ -1324,7 +1459,9 @@
       if (visibleTrailerLabels().length) return true;
       await sleep(150);
     }
-    pointerClick(control);
+    const expand = [...document.querySelectorAll('button[aria-label="Expand more"]')].find((el) => visible(el) && (!control.parentElement || control.parentElement.contains(el) || (control.closest("[class*='LoadBoardSearchForm_trailerTypes'], label") || document).contains(el)));
+    if (expand) pointerClick(expand);
+    else pointerClick(control);
     const retry = Date.now() + 1500;
     while (Date.now() < retry) {
       if (visibleTrailerLabels().length) return true;
@@ -1402,7 +1539,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type: "TS_SET_TRAILER",
         requestId,
         labels: labels || [],
@@ -1423,7 +1560,11 @@
     lastTrailerReport = { seen: [], selected: [], wanted: labels.slice() };
     lastTrailerReason = "";
     if (!labels.length) return true;
-    if (locationEditorOpen() && !(await closeLocationEditor())) return false;
+    if ((locationEditorOpen() || locationMenuOpen() || locationListboxOpen("origin") || locationListboxOpen("destination")) && !(await closeLocationEditor())) return false;
+    if (locationListboxOpen("origin") || locationListboxOpen("destination")) {
+      lastTrailerReason = "location listbox stayed open";
+      return false;
+    }
     if (trailerDisplayMatches(labels)) {
       lastTrailerReport.seen = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
       lastTrailerReport.selected = labels[0] === "ALL" ? TS_TRAILER_OPTIONS.slice() : labels.slice();
@@ -1578,6 +1719,54 @@
     }
   }
 
+  function parseIsoDate(value) {
+    const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!match) return null;
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+
+  async function fillTsDate(startValue, endValue) {
+    const start = parseIsoDate(startValue);
+    const end = parseIsoDate(endValue) || start;
+    const input = document.querySelector('input[name="dateRange"]');
+    if (!input || !start) return false;
+    const shown = String(input.value || "");
+    const startBit = start.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const endBit = end.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    if (shown.includes(startBit) && (!end || start.getTime() === end.getTime() || shown.includes(endBit))) return true;
+    const root = input.closest("[class*='LoadBoardSearchForm_dateRange'], label") || input.parentElement;
+    const clear = root && [...root.querySelectorAll('button[aria-label="Clear value"]')].find((el) => visible(el));
+    if (clear) {
+      pointerClick(clear);
+      await sleep(150);
+    }
+    pointerClick(input);
+    await sleep(200);
+    const pick = async (date) => {
+      const label = date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+      for (let step = 0; step < 14; step += 1) {
+        const day = [...document.querySelectorAll("button[aria-label]")].find((el) => visible(el) && el.getAttribute("aria-label") === label);
+        if (day) {
+          pointerClick(day);
+          await sleep(150);
+          return true;
+        }
+        const grid = document.querySelector('[role="grid"][aria-label]');
+        const month = grid ? new Date(`${grid.getAttribute("aria-label")} 1`) : null;
+        const forward = !month || Number.isNaN(month.getTime()) || month < new Date(date.getFullYear(), date.getMonth(), 1);
+        const nav = [...document.querySelectorAll('button[aria-label="Next month"], button[aria-label="Previous month"]')].find((el) => visible(el) && !el.disabled && el.getAttribute("aria-label") === (forward ? "Next month" : "Previous month"));
+        if (!nav) return false;
+        pointerClick(nav);
+        await sleep(150);
+      }
+      return false;
+    };
+    if (!(await pick(start))) return false;
+    if (end && end.getTime() !== start.getTime() && !(await pick(end))) return false;
+    const next = String((document.querySelector('input[name="dateRange"]') || input).value || "");
+    return next.includes(startBit);
+  }
+
   async function fillFilters(filters) {
     const notes = [];
     if (!locationInput("origin") && !trailerControl()) {
@@ -1587,7 +1776,8 @@
     if (filters.origin && !(await pickLocation("origin", filters.origin))) {
       notes.push("Pickup city was not selected on TruckSmarter.");
     }
-    if (filters.maxDeadhead && !(fillLabeled("dh-o", filters.maxDeadhead) || fillLabeled("origin radius", filters.maxDeadhead) || fillLabeled("pickup radius", filters.maxDeadhead) || fillLabeled("deadhead", filters.maxDeadhead))) {
+    const chips = await askTs("TS_SET_CHIPS", "TS_SET_CHIPS_RESULT", { filters });
+    if (filters.maxDeadhead && !(chips && chips.ok) && !(await fillLabeled("dh-o", filters.maxDeadhead) || await fillLabeled("origin radius", filters.maxDeadhead) || await fillLabeled("pickup radius", filters.maxDeadhead) || await fillLabeled("deadhead", filters.maxDeadhead))) {
       notes.push("DH-O stayed at the TruckSmarter default.");
     }
     if (filters.destination) {
@@ -1598,20 +1788,21 @@
     if (!(await closeLocationEditor())) {
       notes.push("TruckSmarter location editor stayed open.");
     }
-    if (filters.destination && filters.destDeadhead && !(fillLabeled("dh-d", filters.destDeadhead) || fillLabeled("destination radius", filters.destDeadhead) || fillLabeled("delivery radius", filters.destDeadhead))) {
+    if (filters.destination && filters.destDeadhead && !(chips && chips.ok) && !(await fillLabeled("dh-d", filters.destDeadhead) || await fillLabeled("destination radius", filters.destDeadhead) || await fillLabeled("delivery radius", filters.destDeadhead))) {
       notes.push("DH-D stayed at the TruckSmarter default.");
     }
     if (!(await pickTrailerTypes(filters))) {
       notes.push("Trailer Type was not selected on TruckSmarter.");
     }
-    if (filters.maxWeightLbs && !(fillLabeled("max weight", filters.maxWeightLbs) || fillLabeled("weight", filters.maxWeightLbs))) {
+    if (filters.maxWeightLbs && !(chips && chips.ok) && !(await fillLabeled("max weight", filters.maxWeightLbs) || await fillLabeled("weight", filters.maxWeightLbs))) {
       notes.push("Max Weight stayed at the TruckSmarter default.");
     }
-    if (filters.lengthFt && !(fillLabeled("max length", filters.lengthFt) || fillLabeled("length", filters.lengthFt) || fillLabeled("trailer length", filters.lengthFt))) {
+    if (filters.lengthFt && !(chips && chips.ok) && !(await fillLabeled("max length", filters.lengthFt) || await fillLabeled("length", filters.lengthFt) || await fillLabeled("trailer length", filters.lengthFt))) {
       notes.push("Max Length stayed at the TruckSmarter default.");
     }
     if (filters.dateStart || filters.dateEnd) {
-      const dated = fillLabeled("date range", filters.dateStart || filters.dateEnd) || fillLabeled("pickup date", filters.dateStart || filters.dateEnd) || fillLabeled("date", filters.dateStart || filters.dateEnd);
+      const hookedDate = await askTs("TS_SET_DATE", "TS_SET_DATE_RESULT", { start: filters.dateStart || filters.dateEnd, end: filters.dateEnd || filters.dateStart });
+      const dated = (hookedDate && hookedDate.ok) || await fillTsDate(filters.dateStart || filters.dateEnd, filters.dateEnd || filters.dateStart);
       if (!dated) notes.push("TruckSmarter date range stayed at the board default.");
     }
     return notes;
@@ -1658,7 +1849,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-ts-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type,
         requestId,
         filters: filters || {},
@@ -1727,8 +1918,8 @@
     cachedLoads = [];
     activeRequestId = String(filters.requestId || "");
     scoutArmed = true;
-    const pickupReady = !filters.origin || locationStuck("origin", placeQuery(filters.origin).city, placeQuery(filters.origin).state);
-    const deliveryReady = !filters.destination || locationStuck("destination", placeQuery(filters.destination).city, placeQuery(filters.destination).state);
+    const pickupReady = !filters.origin || locationClean("origin", placeQuery(filters.origin).city, placeQuery(filters.origin).state);
+    const deliveryReady = !filters.destination || locationClean("destination", placeQuery(filters.destination).city, placeQuery(filters.destination).state);
     const trailerReady = trailerStuck(trailerLabels(filters || {}));
     if ((!pickupReady || !deliveryReady || !trailerReady) && document.visibilityState !== "visible" && !(filters && filters.focusedRetry)) {
       scoutArmed = false;

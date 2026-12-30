@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.14";
+  const VERSION = "1.0.15";
   if (window.__hauldeskTsHookVersion === VERSION) return;
   if (typeof window.__hauldeskTsOrigFetch === "function") window.fetch = window.__hauldeskTsOrigFetch;
   if (window.__hauldeskTsOrigOpen) XMLHttpRequest.prototype.open = window.__hauldeskTsOrigOpen;
@@ -360,6 +360,47 @@
       }
       window.__hauldeskPlace.trailer(event.data.labels || []).then(finish).catch((error) => {
         finish({ ok: false, reason: error instanceof Error ? error.message : "menu did not open" });
+      });
+      return;
+    }
+    if (event.data.type === "TS_SET_DATE") {
+      const requestId = event.data.requestId || "";
+      const finish = (result) => {
+        window.postMessage({
+          source: "hauldesk-ts-page",
+          type: "TS_SET_DATE_RESULT",
+          requestId,
+          ok: Boolean(result && result.ok),
+          reason: result && result.reason ? String(result.reason) : "",
+          value: result && result.value ? String(result.value) : "",
+        }, window.location.origin);
+      };
+      if (!window.__hauldeskPlace || typeof window.__hauldeskPlace.dateRange !== "function") {
+        finish({ ok: false, reason: "no Pickup Date input found" });
+        return;
+      }
+      window.__hauldeskPlace.dateRange(event.data.start || "", event.data.end || "").then(finish).catch((error) => {
+        finish({ ok: false, reason: error instanceof Error ? error.message : "Pickup Date did not apply" });
+      });
+      return;
+    }
+    if (event.data.type === "TS_SET_CHIPS") {
+      const requestId = event.data.requestId || "";
+      const finish = (result) => {
+        window.postMessage({
+          source: "hauldesk-ts-page",
+          type: "TS_SET_CHIPS_RESULT",
+          requestId,
+          ok: Boolean(result && result.ok),
+          reason: result && result.reason ? String(result.reason) : "",
+        }, window.location.origin);
+      };
+      if (!window.__hauldeskPlace || typeof window.__hauldeskPlace.chipFilters !== "function") {
+        finish({ ok: false, reason: "filter chips not found" });
+        return;
+      }
+      window.__hauldeskPlace.chipFilters(event.data.filters || {}).then(finish).catch((error) => {
+        finish({ ok: false, reason: error instanceof Error ? error.message : "filter chips did not apply" });
       });
       return;
     }

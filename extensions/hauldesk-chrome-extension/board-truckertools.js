@@ -487,10 +487,14 @@
   function setInput(input, value) {
     if (!input) return false;
     input.focus();
+    if (String(input.value || "") !== String(value)) {
+      shared.clearInputValue(input);
+      if (input.value) return false;
+    }
     setNativeValue(input, value);
     input.dispatchEvent(new InputEvent("input", { bubbles: true, data: String(value), inputType: "insertText" }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
+    return String(input.value || "") === String(value);
   }
 
   function pressKey(input, key) {
@@ -606,7 +610,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type: "TT_FILL_PLACE",
         requestId,
         which,
@@ -617,7 +621,11 @@
 
   async function typeText(input, value) {
     input.focus();
-    input.click();
+    if (String(input.value || "") !== String(value)) {
+      shared.clearInputValue(input);
+      if (input.value) return;
+    }
+    shared.fieldLeftClick(input);
     input.select();
     document.execCommand("selectAll", false);
     const inserted = document.execCommand("insertText", false, String(value));
@@ -653,10 +661,17 @@
     const hooked = await askPlace(which, value);
     const city = String(value).split(",")[0].trim().toLowerCase();
     const state = (String(value).split(",")[1] || "").trim().slice(0, 2).toLowerCase();
-    if (hooked && hooked.ok) return { ok: true, reason: "" };
-    if (placeStuck(which, city, state)) return { ok: true, reason: "" };
+    if (hooked && hooked.ok) {
+      const input = placeInput(which);
+      const root = input && (input.closest(".MuiAutocomplete-root") || input.parentElement);
+      if (input && root && shared.inputHasStrayText(input, Boolean(root.querySelector(".MuiChip-root, .MuiAutocomplete-tag")))) {
+        shared.clearInputValue(input);
+      }
+      if (placeStuck(which, city, state)) return { ok: true, reason: "" };
+    }
+    if (placeStuck(which, city, state) && !(placeInput(which) && /(.+)\1/.test(String(placeInput(which).value || "").replace(/\s+/g, "")))) return { ok: true, reason: "" };
     const domOk = await fillPlaceDom(which, value);
-    if (domOk || placeStuck(which, city, state)) return { ok: true, reason: "" };
+    if (domOk) return { ok: true, reason: "" };
     const reason = (hooked && hooked.reason) || (!placeInput(which) ? missingPlaceReason(which) : `dropdown options did not match "${value}"`);
     return { ok: false, reason };
   }
@@ -670,12 +685,18 @@
     const city = String(value).split(",")[0].trim();
     const state = (String(value).split(",")[1] || "").trim().slice(0, 2);
     const root = input.closest(".MuiAutocomplete-root") || input.parentElement;
+    if (placeStuck(which, city.toLowerCase(), state.toLowerCase()) && String(input.value || "").toLowerCase().split(city.toLowerCase()).length <= 2) {
+      return true;
+    }
+    if (root) await shared.clearFieldChips(root, sleep);
     const clear = root && root.querySelector('button[aria-label="Clear"]');
     if (clear) {
-      clear.click();
+      shared.fieldLeftClick(clear);
       await sleep(250);
       input = placeInput(which) || input;
     }
+    if (input && input.value) shared.clearInputValue(input);
+    if (!input || input.value) return false;
     await typeText(input, state ? `${city}, ${state}` : city);
     const deadline = Date.now() + 5000;
     let match = null;
@@ -689,9 +710,7 @@
       if (!match) await sleep(250);
     }
     if (match) {
-      match.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
-      match.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
-      match.click();
+      shared.fieldLeftClick(match);
     } else {
       pressKey(input, "ArrowDown");
       await sleep(250);
@@ -781,7 +800,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type: "TT_SET_RADIUS",
         requestId,
         filters: filters || {},
@@ -1033,7 +1052,7 @@
       window.addEventListener("message", onMessage);
       window.postMessage({
         source: "hauldesk-tt-replay",
-        hookVersion: "1.0.14",
+        hookVersion: "1.0.15",
         type,
         requestId,
         filters: filters || {},

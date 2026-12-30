@@ -1,5 +1,5 @@
 (() => {
-  const VERSION = "1.0.14";
+  const VERSION = "1.0.15";
   if (globalThis.HaulDeskBoard && globalThis.HaulDeskBoard.version === VERSION) return;
 
   const UI_WORDS = /\b(load board|my loads|broker directory|carrier team|refresh|search|filter|trailer type|sign in|log in|log out|sign out|pickup tbd|sort recommended|recommended)\b/i;
@@ -373,8 +373,113 @@
     return token;
   }
 
+  function fieldShown(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function fieldLeftClick(el) {
+    if (!el) return false;
+    const down = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 };
+    const up = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0 };
+    el.dispatchEvent(new PointerEvent("pointerdown", down));
+    el.dispatchEvent(new MouseEvent("mousedown", down));
+    el.dispatchEvent(new PointerEvent("pointerup", up));
+    el.dispatchEvent(new MouseEvent("mouseup", up));
+    el.dispatchEvent(new MouseEvent("click", up));
+    return true;
+  }
+
+  function setNativeFieldValue(input, value) {
+    if (!input) return;
+    const proto = input instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : input instanceof HTMLSelectElement
+        ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) setter.call(input, value);
+    else input.value = value;
+  }
+
+  function clearInputValue(input) {
+    if (!input) return false;
+    input.focus();
+    if (typeof input.select === "function") input.select();
+    setNativeFieldValue(input, "");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "deleteContentBackward" }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    return String(input.value || "") === "";
+  }
+
+  function chipHost(el) {
+    return el && el.closest("[class*='chip'], [class*='Chip'], [class*='tag'], [class*='Tag'], [class*='pill'], [class*='Pill'], .MuiChip-root");
+  }
+
+  function chipRemoveControl(chip) {
+    if (!chip) return null;
+    const nodes = [...chip.querySelectorAll("button, [role=button], [aria-label], svg")];
+    for (const node of nodes) {
+      const clickable = node.closest("button, [role=button]") || node;
+      if (!fieldShown(clickable)) continue;
+      const label = `${clickable.getAttribute("aria-label") || ""} ${clickable.getAttribute("title") || ""} ${(clickable.innerText || clickable.textContent || "")}`.replace(/\s+/g, " ").trim();
+      if (/clear|remove|delete|close|×/i.test(label) || /^[×x]$/i.test(label) || clickable.tagName === "SVG" || /deleteIcon|removeTag/i.test(String(clickable.className || ""))) {
+        return clickable;
+      }
+    }
+    return null;
+  }
+
+  function chipClearControls(root) {
+    if (!root) return [];
+    const found = [];
+    const chips = [...root.querySelectorAll(".chip, [class*='chip'], [class*='Chip'], [class*='tag'], [class*='Tag'], [class*='pill'], [class*='Pill'], .MuiChip-root")];
+    for (const chip of chips) {
+      if (!fieldShown(chip)) continue;
+      const control = chipRemoveControl(chip);
+      if (control && !found.includes(control)) found.push(control);
+    }
+    const nodes = [...root.querySelectorAll("button, [role=button], [aria-label]")];
+    for (const node of nodes) {
+      const clickable = node.closest("button, [role=button]") || node;
+      if (!fieldShown(clickable) || found.includes(clickable)) continue;
+      const chip = chipHost(clickable);
+      if (chip && clickable === chip) continue;
+      const label = `${clickable.getAttribute("aria-label") || ""} ${clickable.getAttribute("title") || ""} ${(clickable.innerText || clickable.textContent || "")}`.replace(/\s+/g, " ").trim();
+      const clearish = /clear|remove|delete|×/i.test(label) || /removeTagButton|clearIndicator/i.test(String(clickable.className || ""));
+      if (clearish) found.push(clickable);
+    }
+    return found;
+  }
+
+  async function clearFieldChips(root, pause) {
+    const wait = typeof pause === "function" ? pause : async () => {};
+    for (let step = 0; step < 8; step += 1) {
+      const controls = chipClearControls(root);
+      if (!controls.length) return true;
+      fieldLeftClick(controls[0]);
+      await wait(120);
+    }
+    return chipClearControls(root).length === 0;
+  }
+
+  function inputHasStrayText(input, selectedPresent) {
+    const value = String(input && input.value || "").replace(/\s+/g, " ").trim();
+    if (!value) return false;
+    return Boolean(selectedPresent);
+  }
+
   globalThis.HaulDeskBoard = {
     version: VERSION,
+    fieldLeftClick,
+    setNativeFieldValue,
+    clearInputValue,
+    chipClearControls,
+    clearFieldChips,
+    inputHasStrayText,
     validCity,
     validPlaceLabel,
     validLoad,

@@ -371,18 +371,24 @@
     return ((id && id.textContent) || (wrap && wrap.textContent) || el.getAttribute("aria-label") || el.placeholder || el.name || el.id || "").toLowerCase();
   }
 
-  function setSearchField(field, value) {
+  async function setSearchField(field, value) {
     if (value == null || value === "") return false;
     const fields = [...document.querySelectorAll("input, select, textarea, [role=combobox], [role=switch], button")].filter(visible);
-    const setValue = (el, next) => {
+    const setValue = async (el, next) => {
       if (!el) return false;
       if (el.tagName === "BUTTON" || el.getAttribute("role") === "switch" || el.getAttribute("role") === "combobox") {
-        el.click();
+        if (shared.fieldLeftClick) shared.fieldLeftClick(el);
+        else el.click();
         return true;
       }
       const proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
       el.focus();
+      if (el.tagName !== "SELECT" && String(el.value || "").trim() === String(next).trim()) return true;
+      const root = el.closest("label, div, section, form") || el.parentElement;
+      if (root && shared.clearFieldChips) await shared.clearFieldChips(root, sleep);
+      if (el.tagName !== "SELECT" && shared.clearInputValue) shared.clearInputValue(el);
+      if (el.tagName !== "SELECT" && el.value) return false;
       if (el.tagName === "SELECT") {
         const option = [...el.options].find((item) => (item.textContent || item.value || "").toLowerCase().includes(String(next).toLowerCase()) || String(item.value).toLowerCase() === String(next).toLowerCase());
         if (option) el.value = option.value;
@@ -452,39 +458,39 @@
       location.assign("https://one.dat.com/search-loads");
       await sleep(2500);
     }
-    if (filters.origin && !setSearchField("origin", filters.origin)) {
+    if (filters.origin && !(await setSearchField("origin", filters.origin))) {
       return shared.fail("DAT One", `could not select Origin "${filters.origin}"`);
     }
     await sleep(600);
-    if (filters.maxDeadhead && !setSearchField("dho", String(filters.maxDeadhead))) {
+    if (filters.maxDeadhead && !(await setSearchField("dho", String(filters.maxDeadhead)))) {
       return shared.fail("DAT One", "could not apply DH-O");
     }
     await sleep(500);
-    if (filters.destination && !setSearchField("destination", filters.destination)) {
+    if (filters.destination && !(await setSearchField("destination", filters.destination))) {
       return shared.fail("DAT One", `could not select Destination "${filters.destination}"`);
     }
     await sleep(500);
-    if (filters.destination && filters.destDeadhead && !setSearchField("dhd", String(filters.destDeadhead))) {
+    if (filters.destination && filters.destDeadhead && !(await setSearchField("dhd", String(filters.destDeadhead)))) {
       return shared.fail("DAT One", "could not apply DH-D");
     }
     await sleep(500);
     const labels = Array.isArray(filters.datEquipment) ? filters.datEquipment : [];
-    if (!filters.equipmentAll && labels.length && !setSearchField("equipment", [...labels, filters.equipmentMode === "only" ? "ONLY" : "ALL"].join("|"))) {
+    if (!filters.equipmentAll && labels.length && !(await setSearchField("equipment", [...labels, filters.equipmentMode === "only" ? "ONLY" : "ALL"].join("|")))) {
       return shared.fail("DAT One", "could not select equipment");
     }
     await sleep(500);
-    setSearchField("loadType", loadTypeLabel(filters.loadType));
+    await setSearchField("loadType", loadTypeLabel(filters.loadType));
     await sleep(400);
-    if (filters.lengthFt && !setSearchField("length", String(filters.lengthFt))) {
+    if (filters.lengthFt && !(await setSearchField("length", String(filters.lengthFt)))) {
       return shared.fail("DAT One", "could not apply max length");
     }
     await sleep(400);
-    if (filters.maxWeightLbs && !setSearchField("weight", String(filters.maxWeightLbs))) {
+    if (filters.maxWeightLbs && !(await setSearchField("weight", String(filters.maxWeightLbs)))) {
       return shared.fail("DAT One", "could not apply max weight");
     }
     await sleep(400);
     if (filters.dateStart || filters.dateEnd) {
-      const dated = setSearchField("dateRange", `${formatUsDate(filters.dateStart || filters.dateEnd)} - ${formatUsDate(filters.dateEnd || filters.dateStart)}`);
+      const dated = await setSearchField("dateRange", `${formatUsDate(filters.dateStart || filters.dateEnd)} - ${formatUsDate(filters.dateEnd || filters.dateStart)}`);
       if (!dated) return shared.fail("DAT One", "could not apply the pickup date range");
       await sleep(400);
     }

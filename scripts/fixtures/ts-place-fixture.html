@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>TruckSmarter place fixture</title>
+  <style>
+    body { font-family: sans-serif; padding: 24px; }
+    label { display: block; border: 1px solid #ccc; padding: 8px; margin: 12px 0; min-width: 360px; }
+    .LoadBoardMultiLocationCombobox_InternalUseOnly_stack__XFhmq { display: flex; gap: 6px; align-items: center; }
+    .tag { display: inline-flex; gap: 6px; align-items: center; background: #111; color: #fff; padding: 2px 8px; }
+    .tag button { border: 0; background: transparent; color: #fff; cursor: pointer; }
+    input { min-width: 140px; }
+    [role="listbox"] { border: 1px solid #999; margin-top: 6px; }
+    [role="listbox"][hidden] { display: none; }
+    .dallas-option-item_root__lD5Ka { padding: 6px 8px; cursor: pointer; }
+    select[aria-hidden="true"] { position: absolute; width: 1px; height: 1px; clip: rect(0 0 0 0); }
+  </style>
+</head>
+<body>
+  <form class="LoadBoardSearchForm_root__YV4Av">
+    <div class="LoadBoardSearchForm_locationFields__XZ4Ie">
+      <label class="LoadBoardSearchForm_pickup__iipjF" id="pickup">
+        <span>Pickup *</span>
+        <div class="LoadBoardMultiLocationCombobox_InternalUseOnly_stack__XFhmq">
+          <span class="DallasText_root__fvCln" data-selected="Dallas, TX">Dallas, TX</span>
+          <input name="pickupLocations" role="combobox" aria-controls="pickup-list" aria-expanded="false" value="Dallas, TX" />
+        </div>
+        <div id="pickup-list" class="DallasComboboxPopover_root__lR9yL" role="listbox" hidden></div>
+      </label>
+      <label class="LoadBoardSearchForm_delivery__l9S6z" id="delivery">
+        <span>Delivery</span>
+        <div class="LoadBoardMultiLocationCombobox_InternalUseOnly_stack__XFhmq">
+          <span class="tag" data-selected="Detroit, MI">Detroit, MI <button type="button" class="LoadBoardMultiLocationCombobox_InternalUseOnly_removeTagButton__qSEvP" aria-label="Remove Detroit, MI">×</button></span>
+          <input name="deliveryLocations" role="combobox" aria-controls="delivery-list" aria-expanded="true" value="Detroit, MI" />
+        </div>
+        <div id="delivery-list" class="DallasComboboxPopover_root__lR9yL" role="listbox">
+          <div class="dallas-option-item_root__lD5Ka" role="option">Dallas, TX</div>
+          <div>Search supports cities, multi-state and multi-zones...</div>
+        </div>
+      </label>
+    </div>
+    <label class="LoadBoardSearchForm_trailerTypes__eSa_J">
+      <span>Trailer type *</span>
+      <select multiple aria-hidden="true" name="trailerTypes"><option>Van</option></select>
+      <button type="button" role="combobox" data-name="trailerTypes" class="DallasSelectField_select__1ibuR" aria-expanded="false" aria-controls="trailer-list">Select an option</button>
+      <button type="button" aria-label="Expand more">⌄</button>
+      <div id="trailer-list" role="listbox" hidden>
+        <div class="dallas-option-item_root__lD5Ka" role="option">(V) Dry Van</div>
+        <div class="dallas-option-item_root__lD5Ka" role="option">(R) Reefer</div>
+      </div>
+    </label>
+    <label class="LoadBoardSearchForm_dateRange__goqvE">
+      <span>Pickup Date</span>
+      <input name="dateRange" role="combobox" readonly value="Dec 30 - Jan 3, 2027" />
+      <button type="button" aria-label="Clear value">×</button>
+    </label>
+    <div class="LoadBoardSearchForm_submitButtonContainer__uV_4M">
+      <button type="submit">Search</button>
+    </div>
+    <div class="LoadBoardSearchForm_chips__BE7Wu">
+      <div class="DallasFormChip_root__CoWht" role="button">Radius</div>
+      <div class="DallasFormChip_root__CoWht" role="button">Weight</div>
+      <div class="DallasFormChip_root__CoWht" role="button">Trailer length</div>
+    </div>
+  </form>
+  <script>
+    window.__fixture = { clearedChips: 0, searchClicked: false, trailerOpenedWhileListboxOpen: false };
+    const fields = {
+      pickup: { selected: "Dallas, TX", focused: false },
+      delivery: { selected: "Detroit, MI", focused: true },
+    };
+
+    function leftButton(event) {
+      return event.button === 0 && event.buttons === 1;
+    }
+
+    function listboxOpen() {
+      return ["pickupLocations", "deliveryLocations"].some((name) => document.querySelector(`input[name="${name}"]`).getAttribute("aria-expanded") === "true");
+    }
+
+    function render(which) {
+      const root = document.getElementById(which);
+      const state = fields[which];
+      const stack = root.querySelector(".LoadBoardMultiLocationCombobox_InternalUseOnly_stack__XFhmq");
+      const input = stack.querySelector("input");
+      stack.querySelectorAll("[data-selected]").forEach((node) => node.remove());
+      if (state.selected) {
+        const node = document.createElement("span");
+        node.dataset.selected = state.selected;
+        if (state.focused) {
+          node.className = "tag";
+          node.innerHTML = `${state.selected} <button type="button" class="LoadBoardMultiLocationCombobox_InternalUseOnly_removeTagButton__qSEvP" aria-label="Remove ${state.selected}">×</button>`;
+          node.querySelector("button").addEventListener("mousedown", (event) => {
+            if (!leftButton(event)) return;
+            state.selected = "";
+            window.__fixture.clearedChips += 1;
+            render(which);
+          });
+        } else {
+          node.className = "DallasText_root__fvCln";
+          node.textContent = state.selected;
+        }
+        stack.insertBefore(node, input);
+      }
+    }
+
+    function closeList(which) {
+      const root = document.getElementById(which);
+      const input = root.querySelector("input");
+      const list = root.querySelector("[role=listbox]");
+      input.setAttribute("aria-expanded", "false");
+      list.hidden = true;
+      list.innerHTML = "";
+      fields[which].focused = false;
+      render(which);
+    }
+
+    function openList(which, query) {
+      const root = document.getElementById(which);
+      const input = root.querySelector("input");
+      const list = root.querySelector("[role=listbox]");
+      fields[which].focused = true;
+      input.setAttribute("aria-expanded", "true");
+      render(which);
+      if (!query) {
+        list.hidden = true;
+        list.innerHTML = "";
+        return;
+      }
+      list.hidden = false;
+      list.innerHTML = `<div class="dallas-option-item_root__lD5Ka" role="option">${query}</div><div>Search supports cities, multi-state and multi-zones...</div>`;
+      list.querySelector("[role=option]").addEventListener("mousedown", (event) => {
+        if (!leftButton(event)) return;
+        fields[which].selected = query;
+        // Live bug: selection appears and the typed query stays in the input, with the listbox still open.
+        render(which);
+        input.setAttribute("aria-expanded", "true");
+        list.hidden = false;
+      });
+    }
+
+    function bind(which) {
+      const root = document.getElementById(which);
+      const input = root.querySelector("input");
+      input.addEventListener("focus", () => {
+        fields[which].focused = true;
+        render(which);
+      });
+      input.addEventListener("input", () => {
+        if (!input.value) {
+          openList(which, "");
+          return;
+        }
+        openList(which, input.value);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeList(which);
+        if ((event.key === "Backspace" || event.key === "Delete") && !input.value && fields[which].selected) {
+          fields[which].selected = "";
+          window.__fixture.clearedChips += 1;
+          render(which);
+        }
+      });
+      input.addEventListener("blur", () => {
+        setTimeout(() => closeList(which), 0);
+      });
+      render(which);
+    }
+
+    bind("pickup");
+    bind("delivery");
+
+    const trailer = document.querySelector('button[data-name="trailerTypes"]');
+    const trailerList = document.getElementById("trailer-list");
+    function openTrailer() {
+      if (listboxOpen()) {
+        window.__fixture.trailerOpenedWhileListboxOpen = true;
+        return;
+      }
+      trailer.setAttribute("aria-expanded", "true");
+      trailerList.hidden = false;
+    }
+    trailer.addEventListener("mousedown", (event) => {
+      if (!leftButton(event)) return;
+      openTrailer();
+    });
+    document.querySelector('button[aria-label="Expand more"]').addEventListener("mousedown", (event) => {
+      if (!leftButton(event)) return;
+      openTrailer();
+    });
+    trailerList.querySelectorAll("[role=option]").forEach((option) => {
+      option.addEventListener("mousedown", (event) => {
+        if (!leftButton(event)) return;
+        trailer.textContent = option.textContent.trim();
+        trailer.setAttribute("aria-expanded", "false");
+        trailerList.hidden = true;
+      });
+    });
+
+    document.querySelector('button[aria-label="Clear value"]').addEventListener("mousedown", (event) => {
+      if (!leftButton(event)) return;
+      document.querySelector('input[name="dateRange"]').value = "";
+    });
+    document.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.__fixture.searchClicked = true;
+    });
+  </script>
+</body>
+</html>
