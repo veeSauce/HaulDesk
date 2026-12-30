@@ -22,7 +22,33 @@ Trucking operations and AI dispatch dashboard with Dispatcher, Safety Team, and 
 - Heuristic AI operations agent with optional LLM synthesis when `XAI_API_KEY` is set
 - Base Operations Plan plus an optional Voice AI Add-On, with a demo tier switcher for locked vs unlocked voice capture
 
+## Run locally
+
+HaulDesk listens on [http://localhost:43123](http://localhost:43123). Local development stores data in `.pglite/` when `DATABASE_URL` is unset. DAT One and Trucker Tools server login need Chrome or Chromium, including the Chromium build installed by Playwright.
+
 ```bash
 npm install
+npx playwright install chromium
 npm run dev
 ```
+
+Install Google Chrome or Chromium if you prefer a system browser. To point HaulDesk at a specific binary:
+
+```bash
+export CHROME_PATH="/path/to/chrome-or-chromium"
+npm run dev
+```
+
+Copy `.env.example` to `.env.local` only when you want optional local secrets. Do not commit `.env*` files.
+
+## Run with Docker
+
+Docker Compose starts Postgres and HaulDesk with Playwright Chromium:
+
+```bash
+docker compose up --build
+```
+
+Then open [http://localhost:43123](http://localhost:43123). The Compose file uses a local-only Postgres password. Change it before any shared deployment.
+
+The HaulDesk Companion Chrome extension is in `extensions/hauldesk-chrome-extension`. Load that folder unpacked from `chrome://extensions` for local testing on `http://localhost:43123`.

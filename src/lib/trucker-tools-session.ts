@@ -3,6 +3,7 @@ import { access, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { findChrome } from "@/lib/chrome-path";
 import { extractEmail } from "@/lib/pick-email";
 import { money, num, titleCase } from "@/lib/score";
 import type { LoadTypeFilter } from "@/lib/search-filters";
@@ -97,14 +98,6 @@ type SessionState = {
   attempts: number[];
 };
 
-const CHROME_CANDIDATES = [
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/local/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-
 const ALLOWED_HOSTS = new Set(["bookaload.truckertools.com", "auth.truckertools.com"]);
 const LOGIN_URL = "https://bookaload.truckertools.com/login";
 const LOADS_URL = "https://bookaload.truckertools.com/loads";
@@ -187,18 +180,6 @@ export async function truckerToolsSessionStatus(): Promise<TruckerToolsPublic> {
   const status = truckerToolsSessionPublic();
   status.browserAvailable = Boolean(await findChrome());
   return status;
-}
-
-async function findChrome(): Promise<string> {
-  for (const candidate of CHROME_CANDIDATES) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // try the next known browser path
-    }
-  }
-  return "";
 }
 
 function freePort(): Promise<number> {

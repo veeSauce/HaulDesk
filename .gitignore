@@ -1,9 +1,46 @@
-node_modules
-.next
-.pglite
+# dependencies and build output
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
 tsconfig.tsbuildinfo
-out
+
+# local database and session files
+.pglite/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# environment files and secrets
 .env
-.env.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+service-account*.json
+
+# logs and caches
 *.log
+npm-debug.log*
 .DS_Store
+.turbo/
+.cache/
+.eslintcache
+
+# temporary test artifacts
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+tmp/
+temp/
+scripts/tmp/

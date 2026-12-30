@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { findChrome } from "@/lib/chrome-path";
 import { normalizeDatMatch, type DatRawLoad } from "@/lib/dat";
 import { extractEmail } from "@/lib/pick-email";
 import { formatUsDate } from "@/lib/pickup";
@@ -54,14 +55,6 @@ type SessionState = {
   jobId: number;
   attempts: number[];
 };
-
-const CHROME_CANDIDATES = [
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/local/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
 
 const ALLOWED_PAGE_HOSTS = new Set(["one.dat.com", "login.dat.com"]);
 
@@ -162,18 +155,6 @@ export async function datSessionStatus(): Promise<DatSessionPublic> {
   const status = datSessionPublic();
   status.browserAvailable = Boolean(await findChrome());
   return status;
-}
-
-async function findChrome(): Promise<string> {
-  for (const candidate of CHROME_CANDIDATES) {
-    try {
-      await access(candidate);
-      return candidate;
-    } catch {
-      // try the next known browser path
-    }
-  }
-  return "";
 }
 
 function freePort(): Promise<number> {
