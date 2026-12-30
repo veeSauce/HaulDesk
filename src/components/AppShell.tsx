@@ -126,7 +126,7 @@ function Badge({ kind }: { kind: string }) {
 }
 
 type DatSyncStatus = {
-  phase: "idle" | "connecting" | "needs_2fa" | "syncing" | "live" | "blocked" | "failed";
+  phase: "idle" | "connecting" | "needs_2fa" | "syncing" | "live" | "blocked" | "failed" | "expired";
   pill: string;
   note: string;
   loadCount: number;
@@ -134,6 +134,8 @@ type DatSyncStatus = {
   connected: boolean;
   busy: boolean;
   browserAvailable: boolean;
+  connectionLabel?: "Live" | "Session Expired" | "Not Connected";
+  screenshotAvailable?: boolean;
   updatedAt: string;
 };
 
@@ -158,7 +160,7 @@ function extensionSourcesToReplace(
 
 function datHeaderState(connector: DatConnector | null, scoutBadge: string | undefined, sync: DatSyncStatus | null) {
   if (sync && sync.phase !== "idle") {
-    const tone = sync.phase === "live" ? "connected" : sync.phase === "failed" || sync.phase === "blocked" ? "auth-failed" : sync.busy || sync.phase === "needs_2fa" ? "busy" : "not-connected";
+    const tone = sync.phase === "live" ? "connected" : sync.phase === "failed" || sync.phase === "blocked" || sync.phase === "expired" ? "auth-failed" : sync.busy || sync.phase === "needs_2fa" ? "busy" : "not-connected";
     return { label: sync.pill, tone, spinning: sync.busy };
   }
   const badge = (connector?.badge || scoutBadge || "NOT CONNECTED").toUpperCase();
@@ -282,6 +284,9 @@ export function AppShell() {
   const [tsEmail, setTsEmail] = useState("");
   const [tsPassword, setTsPassword] = useState("");
   const [tsBusy, setTsBusy] = useState(false);
+  const [tsSync, setTsSync] = useState<DatSyncStatus | null>(null);
+  const [tsCode, setTsCode] = useState("");
+  const [screenshotBoard, setScreenshotBoard] = useState<"dat" | "truckertools" | "trucksmarter" | "">("");
   const [ttSync, setTtSync] = useState<DatSyncStatus | null>(null);
   const [ttEmail, setTtEmail] = useState("");
   const [ttPassword, setTtPassword] = useState("");
@@ -294,8 +299,10 @@ export function AppShell() {
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const extensionConnectedRef = useRef(false);
   const extensionStatusRef = useRef<ExtensionBoardStatus | null>(null);
+  const playwrightPrimaryRef = useRef(true);
   extensionConnectedRef.current = extensionConnected;
   extensionStatusRef.current = extensionStatus;
+  playwrightPrimaryRef.current = datSync?.browserAvailable !== false && ttSync?.browserAvailable !== false && tsSync?.browserAvailable !== false;
   const datPhaseRef = useRef<string>("idle");
   const ttPhaseRef = useRef<string>("idle");
   const datTwoFactorOpened = useRef(false);
@@ -414,7 +421,7 @@ export function AppShell() {
       searchBackHours,
       refresh: refresh ? "1" : "0",
       queryDat: queryDat ? "1" : "0",
-      extension: extensionConnectedRef.current ? "1" : "0",
+      extension: extensionConnectedRef.current && !playwrightPrimaryRef.current ? "1" : "0",
       cacheDate,
     });
     if (cacheOnly) params.set("cacheOnly", "1");
@@ -599,6 +606,13 @@ export function AppShell() {
     return data.status as DatSyncStatus | undefined;
   }, []);
 
+  const loadTsSync = useCallback(async () => {
+    const res = await fetch("/api/trucksmarter/sync-status");
+    const data = await res.json();
+    if (res.ok && data.status) setTsSync(data.status);
+    return data.status as DatSyncStatus | undefined;
+  }, []);
+
   const submitTtLogin = useCallback(async (event: FormEvent) => {
     event.preventDefault();
     const email = ttEmail.trim();
@@ -644,26 +658,79 @@ export function AppShell() {
 
   const submitTsLogin = useCallback(async (event: FormEvent) => {
     event.preventDefault();
-    const username = tsEmail.trim();
+    const email = tsEmail.trim();
     const password = tsPassword;
     setTsPassword("");
+    setTsOpen(false);
     setTsBusy(true);
+    setTsSync({
+      phase: "connecting",
+      pill: "TruckSmarter: Connecting…",
+      note: "Signing in to TruckSmarter.",
+      loadCount: 0,
+      needsCode: false,
+      connected: false,
+      busy: true,
+      browserAvailable: true,
+      updatedAt: new Date().toISOString(),
+    });
     try {
-      const res = await fetch("/api/boards/connect", {
+      const res = await fetch("/api/trucksmarter/connect-login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "trucksmarter", username, password }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not start the TruckSmarter sign-in.");
-      const next = data.status?.note || "TruckSmarter stayed Not Connected.";
-      setBoardNotes((current) => ({ ...current, trucksmarter: next }));
+      if (data.status) setTsSync(data.status);
     } catch (err) {
-      setBoardNotes((current) => ({ ...current, trucksmarter: err instanceof Error ? err.message : "Could not start the TruckSmarter sign-in." }));
+      setTsSync({
+        phase: "failed",
+        pill: "TruckSmarter: Auth Failed",
+        note: err instanceof Error ? err.message : "Could not start the TruckSmarter sign-in.",
+        loadCount: 0,
+        needsCode: false,
+        connected: false,
+        busy: false,
+        browserAvailable: true,
+        updatedAt: new Date().toISOString(),
+      });
+      setTsOpen(true);
     } finally {
       setTsBusy(false);
     }
   }, [tsEmail, tsPassword]);
+
+  const submitTsCode = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const code = tsCode.trim();
+    setTsCode("");
+    setTsOpen(false);
+    try {
+      const res = await fetch("/api/trucksmarter/connect-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not submit the verification code.");
+      if (data.status) setTsSync(data.status);
+    } catch (err) {
+      setDatToast(err instanceof Error ? err.message : "Could not submit the verification code.");
+      setTsOpen(true);
+    }
+  }, [tsCode]);
+
+  const disconnectTruckSmarter = useCallback(async () => {
+    const res = await fetch("/api/trucksmarter/disconnect", { method: "POST" });
+    const data = await res.json();
+    if (res.ok && data.status) setTsSync(data.status);
+    setTsOpen(false);
+    setTsPassword("");
+    setTsCode("");
+    setTsEmail("");
+    await loadScout(true);
+  }, [loadScout]);
 
   const submitTtCode = useCallback(async (event: FormEvent) => {
     event.preventDefault();
@@ -767,7 +834,7 @@ export function AppShell() {
     setScoutBoardErrors([]);
     setExtensionSyncNote(`Scouting free boards${boardNames.length ? ` + ${boardNames.join(" + ")}` : ""}…`);
     try {
-    if (extensionConnectedRef.current) {
+    if (extensionConnectedRef.current && !playwrightPrimaryRef.current) {
       const live = extensionStatusRef.current;
       const boards = [
         live?.truckerToolsOpen || live?.truckerToolsLive ? "truckertools" : "",
@@ -866,6 +933,28 @@ export function AppShell() {
         if (!status?.busy) break;
       }
     }
+    if (tsSync?.connected) {
+      const res = await fetch("/api/trucksmarter/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(searchBody),
+      });
+      const data = await res.json();
+      if (res.ok && data.status) setTsSync(data.status);
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        const status = await loadTsSync();
+        if (!status?.busy) break;
+      }
+    }
+    const latestDat = await loadDatSync().catch(() => datSync);
+    const latestTt = await loadTtSync().catch(() => ttSync);
+    const latestTs = await loadTsSync().catch(() => tsSync);
+    setScoutBoardErrors(uniqueScoutNotes([
+      latestDat?.note && / error: |session expired|anti-bot|HTTP 40|HTTP 429/i.test(latestDat.note) ? latestDat.note : "",
+      latestTt?.note && / error: |session expired|anti-bot|HTTP 40|HTTP 429/i.test(latestTt.note) ? latestTt.note : "",
+      latestTs?.note && / error: |session expired|anti-bot|HTTP 40|HTTP 429/i.test(latestTs.note) ? latestTs.note : "",
+    ].filter(Boolean)));
     await loadScout(true, true, true);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Scout Live Loads failed.";
@@ -876,7 +965,7 @@ export function AppShell() {
       setScouting(false);
       setExtensionSyncNote((current) => (/^Scouting\b/.test(current) || /Retrying .+ in the background tab/.test(current) ? "" : current));
     }
-  }, [datSync?.connected, ttSync?.connected, loadDatSync, loadTtSync, loadScout, prepareScoutQuery, showExtensionLoads, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
+  }, [datSync, ttSync, tsSync, loadDatSync, loadTtSync, loadTsSync, loadScout, prepareScoutQuery, showExtensionLoads, origin, preferredDest, equipment, equipmentMode, equipmentCodes, weightCap, weightLbs, dateStart, dateEnd, maxDeadhead, destDeadhead, loadType, lengthFt, includeDeadhead, searchBackHours, targetRpm]);
 
   const disconnectDat = useCallback(async () => {
     const res = await fetch("/api/dat/disconnect", { method: "POST" });
@@ -929,6 +1018,7 @@ export function AppShell() {
     loadDatConnector();
     loadDatSync();
     loadTtSync();
+    loadTsSync();
     loadPicks();
     fetch("/api/boards/status")
       .then((res) => res.json())
@@ -1016,6 +1106,31 @@ export function AppShell() {
       setDatToast("Connected to Trucker Tools. Click Scout Live Loads to search.");
     }
   }, [ttSync]);
+
+  useEffect(() => {
+    const phase = tsSync?.phase;
+    if (phase !== "connecting" && phase !== "syncing") return;
+    let cancelled = false;
+    let checks = 0;
+    let timer = 0;
+    const tick = async () => {
+      if (cancelled || checks >= 50) return;
+      checks += 1;
+      await loadTsSync().catch(() => undefined);
+      if (!cancelled) timer = window.setTimeout(() => { tick().catch(() => undefined); }, 2000);
+    };
+    timer = window.setTimeout(() => { tick().catch(() => undefined); }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tsSync?.phase, loadTsSync]);
+
+  useEffect(() => {
+    const phase = tsSync?.phase ?? "idle";
+    if (phase === "needs_2fa") setTsOpen(true);
+    if (phase === "live") setDatToast("Connected to TruckSmarter. Click Scout Live Loads to search.");
+  }, [tsSync]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1431,15 +1546,18 @@ export function AppShell() {
           <span className="badge live">NWS live</span>
           <LoadBoardsMenu
             sources={scout?.sources?.length ? scout.sources : boardSources}
-            datLive={extensionConnected ? Boolean(extensionStatus?.datLive) : datPill.tone === "connected"}
-            datNote={extensionConnected ? (extensionStatus?.datNote || "Open a signed-in DAT One tab to stand by.") : (datSync?.note || datConnector?.note || "DAT One is not connected.")}
-            truckerToolsLive={extensionConnected ? Boolean(extensionStatus?.truckerToolsLive) : Boolean(ttSync?.connected)}
-            truckerToolsNote={extensionConnected ? (extensionStatus?.truckerToolsNote || "Open a signed-in Trucker Tools tab to stand by.") : (ttSync?.note || "Trucker Tools is not connected.")}
-            truckSmarterLive={extensionConnected ? Boolean(extensionStatus?.truckSmarterLive) : false}
-            truckSmarterNote={extensionConnected ? (extensionStatus?.truckSmarterNote || "Open a signed-in TruckSmarter tab to stand by.") : (boardNotes.trucksmarter || "TruckSmarter is not connected.")}
+            datLive={extensionConnected && datSync?.browserAvailable === false ? Boolean(extensionStatus?.datLive) : datPill.tone === "connected"}
+            datNote={extensionConnected && datSync?.browserAvailable === false ? (extensionStatus?.datNote || "Open a signed-in DAT One tab to stand by.") : (datSync?.note || datConnector?.note || "DAT One is not connected.")}
+            datLabel={extensionConnected && datSync?.browserAvailable === false ? undefined : (datSync?.connectionLabel || (datSync?.connected ? "Live" : datSync?.phase === "expired" ? "Session Expired" : "Not Connected"))}
+            truckerToolsLive={extensionConnected && ttSync?.browserAvailable === false ? Boolean(extensionStatus?.truckerToolsLive) : Boolean(ttSync?.connected)}
+            truckerToolsNote={extensionConnected && ttSync?.browserAvailable === false ? (extensionStatus?.truckerToolsNote || "Open a signed-in Trucker Tools tab to stand by.") : (ttSync?.note || "Trucker Tools is not connected.")}
+            truckerToolsLabel={extensionConnected && ttSync?.browserAvailable === false ? undefined : (ttSync?.connectionLabel || (ttSync?.connected ? "Live" : ttSync?.phase === "expired" ? "Session Expired" : "Not Connected"))}
+            truckSmarterLive={extensionConnected && tsSync?.browserAvailable === false ? Boolean(extensionStatus?.truckSmarterLive) : Boolean(tsSync?.connected)}
+            truckSmarterNote={extensionConnected && tsSync?.browserAvailable === false ? (extensionStatus?.truckSmarterNote || "Open a signed-in TruckSmarter tab to stand by.") : (tsSync?.note || boardNotes.trucksmarter || "TruckSmarter is not connected.")}
+            truckSmarterLabel={extensionConnected && tsSync?.browserAvailable === false ? undefined : (tsSync?.connectionLabel || (tsSync?.connected ? "Live" : tsSync?.phase === "expired" ? "Session Expired" : "Not Connected"))}
             boardNotes={boardNotes}
             extensionConnected={extensionConnected}
-            browserAvailable={datSync?.browserAvailable !== false && ttSync?.browserAvailable !== false}
+            browserAvailable={datSync?.browserAvailable !== false && ttSync?.browserAvailable !== false && tsSync?.browserAvailable !== false}
             onDownloadExtension={() => { window.location.href = "/api/extension/download"; }}
             onInstallGuide={() => setInstallGuideOpen(true)}
             onDat={() => setDatOpen(true)}
@@ -1454,6 +1572,7 @@ export function AppShell() {
             }}
             onDisconnectDat={() => disconnectDat().catch(() => undefined)}
             onDisconnectTruckerTools={() => disconnectTruckerTools().catch(() => undefined)}
+            onDisconnectTruckSmarter={() => disconnectTruckSmarter().catch(() => undefined)}
             onDisconnectBoard={(id) => {
               fetch("/api/boards/disconnect", {
                 method: "POST",
@@ -1523,8 +1642,8 @@ export function AppShell() {
                       setError(message);
                       setExtensionSyncNote(message);
                       setScouting(false);
-                    })} disabled={scouting || datSync?.busy || ttSync?.busy}>
-                      {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" ? <><span className="scout-spinner" aria-hidden="true" />Scouting…</> : "Scout Live Loads"}
+                    })} disabled={scouting || datSync?.busy || ttSync?.busy || tsSync?.busy}>
+                      {scouting || datSync?.phase === "syncing" || ttSync?.phase === "syncing" || tsSync?.phase === "syncing" ? <><span className="scout-spinner" aria-hidden="true" />Scouting…</> : "Scout Live Loads"}
                     </button>
                   </div>
                 </div>
@@ -1532,6 +1651,16 @@ export function AppShell() {
                 {scoutBoardErrors.length ? (
                   <div className="scout-board-errors" role="alert">
                     {uniqueScoutNotes(scoutBoardErrors).map((note) => <p key={note}>{note}</p>)}
+                    {(datSync?.screenshotAvailable || ttSync?.screenshotAvailable || tsSync?.screenshotAvailable) ? (
+                      <div className="row">
+                        <button type="button" className="ghost" onClick={() => setScreenshotBoard((current) => current ? "" : (datSync?.screenshotAvailable ? "dat" : ttSync?.screenshotAvailable ? "truckertools" : "trucksmarter"))}>
+                          {screenshotBoard ? "Hide failure screenshot" : "View failure screenshot"}
+                        </button>
+                      </div>
+                    ) : null}
+                    {screenshotBoard ? (
+                      <img className="failure-screenshot" alt="Board failure screenshot" src={`/api/boards/failure-screenshot?board=${screenshotBoard}`} />
+                    ) : null}
                   </div>
                 ) : null}
                 <div className="dat-search-bar">
@@ -2192,7 +2321,7 @@ export function AppShell() {
               <h2 style={{ margin: 0 }}>Connect Trucker Tools</h2>
               <button className="ghost" onClick={() => setTtOpen(false)}>Close</button>
             </div>
-            {extensionConnected ? (
+            {extensionConnected && ttSync?.browserAvailable === false ? (
               <div className="stack">
                 <p className="small muted">HaulDesk Companion is connected. Open Trucker Tools in this Chrome profile and sign in. The tab stays on standby until you click Scout Live Loads.</p>
                 <a className="primary button-link" href="https://bookaload.truckertools.com/loads" target="_blank" rel="noreferrer">Open Trucker Tools</a>
@@ -2202,7 +2331,7 @@ export function AppShell() {
               <form className="dat-login" onSubmit={submitTtCode}>
                 <p className="small muted">Trucker Tools needs a verification code to finish signing in. The code stays on the server for this login only.</p>
                 <label className="field">
-                  <span>Verification code</span>
+                  <span>Enter 2FA Code</span>
                   <input
                     value={ttCode}
                     onChange={(e) => setTtCode(e.target.value)}
@@ -2266,12 +2395,12 @@ export function AppShell() {
                 )}
               </>
             )}
-            {!extensionConnected ? (
+            {!(extensionConnected && ttSync?.browserAvailable === false) ? (
               <div className="dat-api-note">
                 <p className="small muted">
                   {ttSync?.browserAvailable === false
                     ? "This server has no browser, so the server sign-in cannot open Trucker Tools. Download the Chrome extension and sign in on your own Trucker Tools tab."
-                    : "You can also sync from a signed-in Trucker Tools tab with the HaulDesk Companion Chrome extension."}
+                    : "Playwright Chromium signs in on the server. The Companion extension remains available as an optional fallback."}
                 </p>
                 <div className="row">
                   <a className="primary button-link" href="/api/extension/download">Download Chrome Extension (.zip)</a>
@@ -2279,7 +2408,7 @@ export function AppShell() {
                 </div>
               </div>
             ) : null}
-            {ttSync?.note && !extensionConnected ? <p className="small">{ttSync.note}</p> : null}
+            {ttSync?.note ? <p className="small">{ttSync.note}</p> : null}
           </div>
         </div>
       ) : null}
@@ -2301,13 +2430,25 @@ export function AppShell() {
                 <a className="primary button-link" href="https://app.trucksmarter.com/signup" target="_blank" rel="noreferrer">Register</a>
                 <a className="ghost button-link" href="https://app.trucksmarter.com/signup" target="_blank" rel="noreferrer">Open TruckSmarter registration</a>
               </div>
-            ) : extensionConnected ? (
+            ) : extensionConnected && tsSync?.browserAvailable === false ? (
               <div className="stack">
                 <p className="small muted">HaulDesk Companion is connected. Open TruckSmarter in this Chrome profile and sign in. The tab stays on standby until you click Scout Live Loads.</p>
                 <a className="primary button-link" href="https://app.trucksmarter.com/" target="_blank" rel="noreferrer">Open TruckSmarter</a>
                 <p className="small">Don&apos;t have an account yet?</p>
                 <a className="ghost button-link" href="https://app.trucksmarter.com/signup" target="_blank" rel="noreferrer">Register</a>
               </div>
+            ) : tsSync?.phase === "needs_2fa" ? (
+              <form className="dat-login" onSubmit={submitTsCode}>
+                <p className="small muted">TruckSmarter needs a verification code to finish signing in. The code stays on the server for this login only.</p>
+                <label className="field">
+                  <span>Enter 2FA Code</span>
+                  <input value={tsCode} onChange={(e) => setTsCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" autoFocus required />
+                </label>
+                <div className="row">
+                  <button className="primary" type="submit">Verify</button>
+                  <button className="ghost" type="button" onClick={() => setTsOpen(false)}>Cancel</button>
+                </div>
+              </form>
             ) : (
               <form className="dat-login" onSubmit={submitTsLogin}>
                 <p className="small muted">
@@ -2322,17 +2463,20 @@ export function AppShell() {
                   <input type="password" value={tsPassword} onChange={(e) => setTsPassword(e.target.value)} autoComplete="current-password" required />
                 </label>
                 <div className="row">
-                  <button className="primary" type="submit" disabled={tsBusy}>{tsBusy ? "Checking…" : "Connect"}</button>
+                  <button className="primary" type="submit" disabled={tsBusy || tsSync?.busy}>{tsBusy || tsSync?.busy ? "Checking…" : "Connect"}</button>
+                  {tsSync?.phase === "live" || tsSync?.phase === "blocked" || tsSync?.phase === "failed" || tsSync?.phase === "expired" ? (
+                    <button className="ghost" type="button" onClick={() => disconnectTruckSmarter().catch(() => undefined)}>Disconnect</button>
+                  ) : null}
                   <button className="ghost" type="button" onClick={() => setTsOpen(false)}>Cancel</button>
                 </div>
               </form>
             )}
-            {!extensionConnected ? (
+            {!(extensionConnected && tsSync?.browserAvailable === false) ? (
               <div className="dat-api-note">
                 <p className="small muted">
-                  {datSync?.browserAvailable === false && ttSync?.browserAvailable === false
+                  {tsSync?.browserAvailable === false
                     ? "This server has no browser, so the server sign-in cannot open TruckSmarter. Download the Chrome extension and sign in on your own TruckSmarter tab."
-                    : "You can also sync from a signed-in TruckSmarter tab with the HaulDesk Companion Chrome extension."}
+                    : "Playwright Chromium signs in on the server. The Companion extension remains available as an optional fallback."}
                 </p>
                 <ol className="extension-guide">
                   <li>Download and unzip <strong>hauldesk-chrome-extension.zip</strong>.</li>
@@ -2345,7 +2489,7 @@ export function AppShell() {
                 </div>
               </div>
             ) : null}
-            {boardNotes.trucksmarter && !extensionConnected ? <p className="small">{boardNotes.trucksmarter}</p> : null}
+            {tsSync?.note ? <p className="small">{tsSync.note}</p> : null}
           </div>
         </div>
       ) : null}
@@ -2357,16 +2501,17 @@ export function AppShell() {
               <h2 style={{ margin: 0 }}>Connect DAT One</h2>
               <button className="ghost" onClick={() => setDatOpen(false)}>Close</button>
             </div>
-            {extensionConnected ? (
+            {extensionConnected && datSync?.browserAvailable === false ? (
               <div className="stack">
                 <p className="small muted">HaulDesk Companion is connected. Open DAT One Search Loads in this Chrome profile and sign in. The tab stays on standby until you click Scout Live Loads.</p>
                 <a className="primary button-link" href="https://one.dat.com/search-loads" target="_blank" rel="noreferrer">Open DAT One</a>
+                <a className="ghost button-link" href="https://one.dat.com/" target="_blank" rel="noreferrer">DAT One signup</a>
               </div>
             ) : datSync?.phase === "needs_2fa" ? (
               <form className="dat-login" onSubmit={submitDatCode}>
                 <p className="small muted">DAT One needs a verification code to finish signing in. The code stays on the server for this login only.</p>
                 <label className="field">
-                  <span>Verification code</span>
+                  <span>Enter 2FA Code</span>
                   <input
                     value={datCode}
                     onChange={(e) => setDatCode(e.target.value)}
@@ -2415,12 +2560,18 @@ export function AppShell() {
                 </div>
               </form>
             )}
-            {!extensionConnected ? (
+            {datSync?.phase !== "needs_2fa" ? (
+              <p className="small">
+                Don&apos;t have a DAT One login yet?{" "}
+                <a href="https://one.dat.com/" target="_blank" rel="noreferrer">DAT One signup</a>
+              </p>
+            ) : null}
+            {!(extensionConnected && datSync?.browserAvailable === false) ? (
               <div className="dat-api-note">
                 <p className="small muted">
                   {datSync?.browserAvailable === false
                     ? "This server has no browser, so the server sign-in cannot open DAT One. Download the Chrome extension and sign in on your own DAT One tab."
-                    : "You can also sync from a signed-in DAT One tab with the HaulDesk Companion Chrome extension."}
+                    : "Playwright Chromium signs in on the server. The Companion extension remains available as an optional fallback."}
                 </p>
                 <div className="row">
                   <a className="primary button-link" href="/api/extension/download">Download Chrome Extension (.zip)</a>
@@ -2428,7 +2579,7 @@ export function AppShell() {
                 </div>
               </div>
             ) : null}
-            {datSync?.note && !extensionConnected ? <p className="small">{datSync.note}</p> : null}
+            {datSync?.note ? <p className="small">{datSync.note}</p> : null}
             {datConnector?.configured ? (
               <div className="dat-api-note">
                 <p className="small muted">DAT API secrets are configured. Test Connection still checks that API mode.</p>

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /><title>Login 2FA fixture</title></head>
+<body>
+  <form id="login">
+    <input type="email" name="email" autocomplete="username" />
+    <input type="password" name="password" />
+    <button type="submit">Sign in</button>
+  </form>
+  <form id="otp" hidden>
+    <p>Enter the verification code</p>
+    <input autocomplete="one-time-code" inputmode="numeric" name="code" />
+    <button type="submit">Verify</button>
+  </form>
+  <p id="status">signed-out</p>
+  <script>
+    window.__fixture = { email: "", code: "" };
+    document.getElementById("login").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.__fixture.email = document.querySelector('[name="email"]').value;
+      document.getElementById("login").hidden = true;
+      document.getElementById("otp").hidden = false;
+      document.getElementById("status").textContent = "needs-2fa";
+    });
+    document.getElementById("otp").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.__fixture.code = document.querySelector('[name="code"]').value;
+      document.getElementById("status").textContent = window.__fixture.code === "123456" ? "signed-in" : "bad-code";
+    });
+  </script>
+</body>
+</html>

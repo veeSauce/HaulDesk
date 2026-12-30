@@ -20,6 +20,9 @@ services:
     environment:
       DATABASE_URL: postgres://hauldesk:hauldesk@db:5432/hauldesk
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+      HAULDESK_DATA_DIR: /app/.hauldesk-data
+    volumes:
+      - hauldesk-data:/app/.hauldesk-data
     depends_on:
       db:
         condition: service_healthy
@@ -30,3 +33,4 @@ services:
 
 volumes:
   hauldesk-pg:
+  hauldesk-data:

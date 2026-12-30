@@ -6,6 +6,7 @@ WORKDIR /app
 
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ENV HAULDESK_DATA_DIR=/app/.hauldesk-data
 
 COPY package.json package-lock.json ./
 RUN npm ci

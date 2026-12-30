@@ -15,10 +15,13 @@ export function LoadBoardsMenu({
   sources,
   datLive,
   datNote,
+  datLabel,
   truckerToolsLive,
   truckerToolsNote,
+  truckerToolsLabel,
   truckSmarterLive,
   truckSmarterNote,
+  truckSmarterLabel,
   boardNotes,
   extensionConnected,
   browserAvailable,
@@ -26,6 +29,7 @@ export function LoadBoardsMenu({
   onBoard,
   onDisconnectDat,
   onDisconnectTruckerTools,
+  onDisconnectTruckSmarter,
   onDisconnectBoard,
   onDownloadExtension,
   onInstallGuide,
@@ -33,10 +37,13 @@ export function LoadBoardsMenu({
   sources: SourceStatus[];
   datLive: boolean;
   datNote: string;
+  datLabel?: string;
   truckerToolsLive: boolean;
   truckerToolsNote: string;
+  truckerToolsLabel?: string;
   truckSmarterLive: boolean;
   truckSmarterNote: string;
+  truckSmarterLabel?: string;
   boardNotes: Record<string, string>;
   extensionConnected: boolean;
   browserAvailable: boolean;
@@ -44,6 +51,7 @@ export function LoadBoardsMenu({
   onBoard: (board: LoadBoard) => void;
   onDisconnectDat: () => void;
   onDisconnectTruckerTools: () => void;
+  onDisconnectTruckSmarter: () => void;
   onDisconnectBoard: (id: string) => void;
   onDownloadExtension: () => void;
   onInstallGuide: () => void;
@@ -55,13 +63,13 @@ export function LoadBoardsMenu({
 
   function statusFor(board: LoadBoard): BoardRowStatus {
     if (board.id === "dat") {
-      return { live: datLive, label: datLive ? "Live" : "Not Connected", note: datNote };
+      return { live: datLive, label: datLabel || (datLive ? "Live" : "Not Connected"), note: datNote };
     }
     if (board.id === "truckertools") {
-      return { live: truckerToolsLive, label: truckerToolsLive ? "Live" : "Not Connected", note: truckerToolsNote };
+      return { live: truckerToolsLive, label: truckerToolsLabel || (truckerToolsLive ? "Live" : "Not Connected"), note: truckerToolsNote };
     }
     if (board.id === "trucksmarter") {
-      return { live: truckSmarterLive, label: truckSmarterLive ? "Live" : "Not Connected", note: truckSmarterNote };
+      return { live: truckSmarterLive, label: truckSmarterLabel || (truckSmarterLive ? "Live" : "Not Connected"), note: truckSmarterNote };
     }
     if (board.scoutId) {
       const source = sources.find((item) => item.id === board.scoutId);
@@ -150,7 +158,7 @@ export function LoadBoardsMenu({
                     {extensionConnected
                       ? "Trucker Tools, TruckSmarter, and DAT One use the signed-in board tabs."
                       : browserAvailable
-                        ? "Server sign-in stays available. The extension can sync from your own Chrome tabs."
+                        ? "Playwright Chromium is available, so Connect and Scout Live Loads use the server-side runner. The extension stays available as an optional fallback."
                         : "This server has no browser. Download the extension to sync Trucker Tools, TruckSmarter, and DAT One."}
                   </span>
                 </span>
@@ -185,13 +193,16 @@ export function LoadBoardsMenu({
                         <strong>{board.name}</strong>
                         <span className="small muted">{board.tier}</span>
                       </span>
-                      <span className={`badge ${status.live ? "live" : "not-connected"}`}>{status.label}</span>
+                      <span className={`badge ${status.live ? "live" : status.label === "Session Expired" ? "auth-failed" : "not-connected"}`}>{status.label}</span>
                     </button>
                     {board.id === "dat" && datLive && !extensionConnected ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectDat}>Disconnect</button>
                     ) : null}
                     {board.id === "truckertools" && truckerToolsLive && !extensionConnected ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectTruckerTools}>Disconnect</button>
+                    ) : null}
+                    {board.id === "trucksmarter" && truckSmarterLive && !extensionConnected ? (
+                      <button type="button" className="ghost load-board-disconnect" onClick={onDisconnectTruckSmarter}>Disconnect</button>
                     ) : null}
                     {board.access === "login" && board.id !== "truckertools" && board.id !== "trucksmarter" && boardNotes[board.id] ? (
                       <button type="button" className="ghost load-board-disconnect" onClick={() => onDisconnectBoard(board.id)}>Disconnect</button>
