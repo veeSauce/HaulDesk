@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /><title>Two-step login fixture</title></head>
+<body>
+  <form id="email-step">
+    <input type="email" name="email" autocomplete="username" placeholder="Email" />
+    <button type="submit">Continue</button>
+  </form>
+  <form id="password-step" hidden>
+    <input type="password" name="password" autocomplete="current-password" placeholder="Password" />
+    <button type="submit">Sign in</button>
+  </form>
+  <p id="status">email-step</p>
+  <script>
+    window.__fixture = { email: "", passwordFilled: false, submitted: false };
+    document.getElementById("email-step").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.__fixture.email = document.querySelector('[name="email"]').value;
+      document.getElementById("email-step").hidden = true;
+      document.getElementById("password-step").hidden = false;
+      document.getElementById("status").textContent = "password-step";
+    });
+    document.getElementById("password-step").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const password = document.querySelector('[name="password"]').value;
+      window.__fixture.passwordFilled = password.length > 0;
+      window.__fixture.submitted = window.__fixture.email === "dispatcher@example.com" && password === "secret-password";
+      document.getElementById("status").textContent = window.__fixture.submitted ? "submitted" : "rejected";
+    });
+  </script>
+</body>
+</html>
