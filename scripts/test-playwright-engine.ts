@@ -7,6 +7,7 @@ import { applyTruckerToolsFilters, loadsFromTruckerToolsPage } from "../src/lib/
 import { applyTruckSmarterFilters, loadsFromTruckSmarterBodies, normalizeTruckSmarterLoad } from "../src/lib/playwright-engine/boards/trucksmarter";
 import { fillLoginForm, fillVerificationCode, readLoginSnapshot } from "../src/lib/playwright-engine/login";
 import { failClosedLoads, failClosedNote, isRealCityState, parseMoney } from "../src/lib/playwright-engine/parse";
+import { displayedDatesMatch } from "../src/lib/playwright-engine/dates";
 import { placeTextMatches, suggestionScore } from "../src/lib/playwright-engine/place";
 import { applyTwoFaEvent, connectionLabel, isTwoFactorText } from "../src/lib/playwright-engine/twofa";
 import { clearAndType } from "../src/lib/playwright-engine/interact";
@@ -127,6 +128,13 @@ const cachedBoard = {
 const fallback = applyScoutFallback([], [failedStatus], cachedBoard);
 check("failed TruckSmarter search does not restore cached loads", fallback.loads.length === 0, JSON.stringify(fallback.loads));
 check("failed TruckSmarter search keeps a single board error", fallback.statuses[0]?.note === failedStatus.note, fallback.statuses[0]?.note);
+check("live TruckSmarter range matches Dec 30 through Jan 3, 2027", displayedDatesMatch("Dec 30 - Jan 3, 2027", "2026-12-30", "2027-01-03"));
+check("single-day request does not accept the 5-day TruckSmarter range", !displayedDatesMatch("Dec 30 - Jan 3, 2027", "2026-12-30", "2026-12-30"));
+check("Jan 3 does not match Jan 31", !displayedDatesMatch("Jan 31, 2027", "2027-01-03", "2027-01-03"));
+check("Jan 3 does not match a range ending on Jan 31", !displayedDatesMatch("Jan 3 - Jan 31, 2027", "2027-01-03", "2027-01-03"));
+check("year mismatch is rejected", !displayedDatesMatch("Dec 30 - Jan 3, 2026", "2026-12-30", "2027-01-03"));
+check("US numeric range matches the same requested dates", displayedDatesMatch("12/30/2026 - 01/03/2027", "2026-12-30", "2027-01-03"));
+check("single displayed day matches a single-day request", displayedDatesMatch("Dec 30, 2026", "2026-12-30", "2026-12-30"));
 
 async function main() {
 const browser = await chromium.launch({ headless: true });
@@ -279,6 +287,47 @@ await withFixture("scripts/fixtures/ts-missing-filters-fixture.html", async (url
   check("TruckSmarter does not search after a filter failure", fixture.searchClicked === false);
 });
 
+await withFixture("scripts/fixtures/ts-place-fixture.html", async (url) => {
+  await page.goto(url);
+  await page.locator('input[name="dateRange"]').evaluate((input: HTMLInputElement) => {
+    input.value = "Dec 30 - Jan 3, 2027";
+  });
+  const applied = await applyTruckSmarterFilters(page, {
+    origin: "Chicago, IL",
+    destination: "Detroit, MI",
+    equipmentLabels: ["V"],
+    equipmentCodes: ["V"],
+    maxWeightLbs: null,
+    dateStart: "2026-12-30",
+    dateEnd: "2026-12-30",
+    maxDeadhead: 150,
+    destDeadhead: 150,
+    lengthFt: null,
+  });
+  const dateText = await page.locator('input[name="dateRange"]').inputValue();
+  check("TruckSmarter single-day request replaces the leftover 5-day range", applied.ok && displayedDatesMatch(dateText, "2026-12-30", "2026-12-30") && !/Jan 3/.test(dateText), `${applied.reason} ${dateText}`);
+});
+
+await withFixture("scripts/fixtures/ts-date-verify-fixture.html", async (url) => {
+  await page.goto(url);
+  const applied = await applyTruckSmarterFilters(page, {
+    origin: "Chicago, IL",
+    destination: "",
+    equipmentLabels: ["V"],
+    equipmentCodes: ["V"],
+    maxWeightLbs: null,
+    dateStart: "2026-12-30",
+    dateEnd: "2026-12-30",
+    maxDeadhead: 0,
+    destDeadhead: 0,
+    lengthFt: null,
+  });
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searchClicked: boolean } }).__fixture);
+  const dateText = await page.locator('input[name="dateRange"]').inputValue();
+  check("TruckSmarter fails closed when a single day cannot replace the displayed range", applied.ok === false && /Pickup Date/.test(applied.reason), applied.reason);
+  check("TruckSmarter keeps the unverified range from being searched", fixture.searchClicked === false && /Jan 3/.test(dateText), dateText);
+});
+
 await withFixture("scripts/fixtures/tt-search-fixture.html", async (url) => {
   await page.goto(url);
   const applied = await applyTruckerToolsFilters(page, {
@@ -303,6 +352,26 @@ await withFixture("scripts/fixtures/tt-search-fixture.html", async (url) => {
   check("Trucker Tools date range set", /12\/30\/2026/.test(fixture.dates) && /01\/03\/2027/.test(fixture.dates), fixture.dates);
   const loads = await loadsFromTruckerToolsPage(page);
   check("Trucker Tools parser keeps City, ST rows and rates", loads.length === 1 && loads[0].postedRate === 3050, JSON.stringify(loads));
+});
+
+await withFixture("scripts/fixtures/tt-date-calendar-fixture.html", async (url) => {
+  await page.goto(url);
+  const applied = await applyTruckerToolsFilters(page, {
+    origin: "Chicago, IL",
+    destination: "Detroit, MI",
+    equipmentLabels: [],
+    equipmentAll: true,
+    maxWeightLbs: null,
+    dateStart: "2027-01-03",
+    dateEnd: "2027-01-03",
+    maxDeadhead: 150,
+    destDeadhead: 125,
+    loadType: "both",
+    lengthFt: null,
+  });
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searched: boolean; dates: string; clicked: string[] } }).__fixture);
+  check("Trucker Tools calendar selects January 3, 2027", applied.ok && displayedDatesMatch(fixture.dates, "2027-01-03", "2027-01-03"), `${applied.reason} ${JSON.stringify(fixture)}`);
+  check("Trucker Tools calendar does not click December 3 or an outside-month day", fixture.clicked.includes("2027-01-03") && !fixture.clicked.includes("2026-12-03") && !fixture.clicked.some((item) => item.startsWith("outside-")), JSON.stringify(fixture.clicked));
 });
 
 await withFixture("scripts/fixtures/dat-search-fixture.html", async (url) => {
@@ -332,6 +401,64 @@ await withFixture("scripts/fixtures/dat-search-fixture.html", async (url) => {
   check("DAT One DH-O and DH-D set", fixture.values.dho === "150" && fixture.values.dhd === "125", JSON.stringify(fixture.values));
   const loads = await loadsFromDatTable(page);
   check("DAT One parser keeps total rate", loads.length === 1 && loads[0].postedRate === 3050, JSON.stringify(loads));
+  check("DAT One date range exact-matches the request", displayedDatesMatch(fixture.values.dateRange, "2026-12-30", "2027-01-03"), fixture.values.dateRange);
+});
+
+await withFixture("scripts/fixtures/dat-search-fixture.html", async (url) => {
+  await page.goto(url);
+  await page.locator('[aria-label="Date Range"]').evaluate((input: HTMLInputElement) => {
+    input.value = "12/30/2026 - 01/03/2027";
+  });
+  const applied = await applyDatOneFilters(page, {
+    origin: "Chicago, IL",
+    destination: "Detroit, MI",
+    equipment: "V",
+    equipmentMode: "all",
+    equipmentLabels: ["Vans (Standard)"],
+    maxWeightLbs: null,
+    pickupDate: "2026-12-30",
+    dateStart: "2026-12-30",
+    dateEnd: "2026-12-30",
+    maxDeadhead: 150,
+    destDeadhead: 125,
+    loadType: "both",
+    lengthFt: null,
+    includeDeadhead: true,
+    searchBackHours: 24,
+    minRatePerMile: 2.25,
+  });
+  const dateRange = await page.locator('[aria-label="Date Range"]').inputValue();
+  check("DAT One single-day request replaces the leftover multi-day range", applied.ok && displayedDatesMatch(dateRange, "2026-12-30", "2026-12-30"), `${applied.reason} ${dateRange}`);
+});
+
+await withFixture("scripts/fixtures/dat-date-verify-fixture.html", async (url) => {
+  await page.goto(url);
+  let applied = { ok: true, reason: "" };
+  try {
+    applied = await applyDatOneFilters(page, {
+      origin: "Chicago, IL",
+      destination: "",
+      equipment: "V",
+      equipmentMode: "all",
+      equipmentLabels: ["Vans (Standard)"],
+      maxWeightLbs: null,
+      pickupDate: "2026-12-30",
+      dateStart: "2026-12-30",
+      dateEnd: "2026-12-30",
+      maxDeadhead: 150,
+      destDeadhead: 125,
+      loadType: "both",
+      lengthFt: null,
+      includeDeadhead: true,
+      searchBackHours: 24,
+      minRatePerMile: 2.25,
+    });
+  } catch (error) {
+    applied = { ok: false, reason: error instanceof Error ? error.message : "DAT One date verification threw." };
+  }
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searched: boolean; dateRange: string } }).__fixture);
+  check("DAT One fails closed when the displayed dates cannot be changed", applied.ok === false && /Date Range/.test(applied.reason), applied.reason);
+  check("DAT One does not search after a date verification failure", fixture.searched === false, JSON.stringify(fixture));
 });
 
 await browser.close();

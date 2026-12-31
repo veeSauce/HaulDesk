@@ -6,6 +6,7 @@ import { money, num, titleCase } from "@/lib/score";
 import { parseAgeMinutes, type LoadTypeFilter } from "@/lib/search-filters";
 import { clearAndType, pressEscape, waitForQuiet } from "@/lib/playwright-engine/interact";
 import { failClosedLoads, isRealCityState, parseCityState, validBoardLoad } from "@/lib/playwright-engine/parse";
+import { displayedDatesMatch } from "@/lib/playwright-engine/dates";
 import { parsePlaceQuery, placeTextMatches, waitForMatchingOption } from "@/lib/playwright-engine/place";
 
 export type DatSearchParams = {
@@ -97,9 +98,28 @@ export async function applyDatOneFilters(page: Page, params: DatSearchParams, be
     return { ok: false, reason: "Weight could not be set on DAT One." };
   }
   if (params.dateStart || params.dateEnd) {
-    const range = `${formatUsDate(params.dateStart || params.dateEnd)} - ${formatUsDate(params.dateEnd || params.dateStart)}`;
-    if (!(await fillNamed(page, /date range|pickup date|available/i, range))) {
+    const startIso = params.dateStart || params.dateEnd;
+    const endIso = params.dateEnd || params.dateStart;
+    const range = startIso === endIso
+      ? formatUsDate(startIso)
+      : `${formatUsDate(startIso)} - ${formatUsDate(endIso)}`;
+    const field = await fieldByLabel(page, /date range|pickup date|available/i);
+    if (!(await field.count())) {
       return { ok: false, reason: "Date Range could not be set on DAT One." };
+    }
+    const current = await field.inputValue().catch(() => "");
+    if (!displayedDatesMatch(current, startIso, endIso)) {
+      const readonly = await field.getAttribute("readonly");
+      if (readonly != null) {
+        return { ok: false, reason: "Date Range did not keep the requested start and end dates on DAT One." };
+      }
+      if (!(await fillNamed(page, /date range|pickup date|available/i, range))) {
+        return { ok: false, reason: "Date Range could not be set on DAT One." };
+      }
+    }
+    const shown = await field.inputValue().catch(() => "");
+    if (!displayedDatesMatch(shown, startIso, endIso)) {
+      return { ok: false, reason: "Date Range did not keep the requested start and end dates on DAT One." };
     }
   }
   const search = page.getByRole("button", { name: /^search$/i });

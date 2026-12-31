@@ -3,6 +3,7 @@ import { extractEmail } from "@/lib/pick-email";
 import { money, num, titleCase } from "@/lib/score";
 import { clearAndType, pressEscape, waitForQuiet } from "@/lib/playwright-engine/interact";
 import { failClosedLoads, isRealCityState, parseCityState, validBoardLoad } from "@/lib/playwright-engine/parse";
+import { calendarLabel, displayedDatesMatch } from "@/lib/playwright-engine/dates";
 import { parsePlaceQuery, placeTextMatches, waitForMatchingOption } from "@/lib/playwright-engine/place";
 import { formatUsDate, type LoadTypeFilter } from "@/lib/search-filters";
 
@@ -90,33 +91,78 @@ async function fillPlace(page: Page, which: "origin" | "destination", value: str
   return placeTextMatches(shown, query.city, query.state);
 }
 
+async function calendarMonthYear(page: Page) {
+  const heading = page.locator('[role="grid"][aria-label], .MuiPickersCalendarHeader-label, [class*="CalendarHeader"]').first();
+  const aria = (await heading.getAttribute("aria-label").catch(() => "")) || "";
+  const text = `${aria} ${await heading.innerText().catch(() => "")}`.replace(/\s+/g, " ").trim();
+  const match = text.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i);
+  if (!match) return null;
+  return { month: match[1], year: Number(match[2]), label: `${match[1]} ${match[2]}` };
+}
+
+async function clickTtDay(page: Page, iso: string) {
+  const [year, month, day] = iso.split("-").map(Number);
+  const wantedMonth = new Date(year, month - 1, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const fullLabel = calendarLabel(iso);
+  for (let step = 0; step < 14; step += 1) {
+    const current = await calendarMonthYear(page);
+    if (current && current.label.toLowerCase() !== wantedMonth.toLowerCase()) {
+      const currentIndex = new Date(`${current.month} 1, ${current.year}`).getTime();
+      const targetIndex = new Date(year, month - 1, 1).getTime();
+      const nav = page.locator(`button[aria-label="${targetIndex > currentIndex ? "Next month" : "Previous month"}"]`).first();
+      if (!(await nav.count()) || !(await nav.isVisible().catch(() => false))) return false;
+      await nav.click({ timeout: 4000 });
+      await waitForQuiet(page, 200);
+      continue;
+    }
+    if (!current) return false;
+    const labeled = page.locator(`button[aria-label="${fullLabel}"], button[aria-label*="${fullLabel}"]`).first();
+    if (await labeled.count() && await labeled.isVisible().catch(() => false)) {
+      await labeled.click({ timeout: 4000 });
+      await waitForQuiet(page, 200);
+      return true;
+    }
+    const dayButton = page.locator("button.MuiPickersDay-root, [role='gridcell'] button").filter({ hasText: new RegExp(`^${day}$`) });
+    const count = await dayButton.count();
+    for (let index = 0; index < count; index += 1) {
+      const button = dayButton.nth(index);
+      if (!(await button.isVisible().catch(() => false))) continue;
+      if (await button.isDisabled().catch(() => false)) continue;
+      const className = (await button.getAttribute("class").catch(() => "")) || "";
+      if (/dayOutsideMonth|outside/i.test(className)) continue;
+      await button.click({ timeout: 4000 });
+      await waitForQuiet(page, 200);
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 async function setDateRange(page: Page, start: string, end: string) {
   if (!start && !end) return true;
+  const startIso = start || end;
+  const endIso = end || start;
   const input = page.locator('input[placeholder*="MM/DD/YYYY"], input[aria-label*="date" i], input[aria-label*="pickup" i]').first();
   if (!(await input.count())) return false;
-  const startText = formatUsDate(start || end);
-  const endText = formatUsDate(end || start);
   const current = await input.inputValue().catch(() => "");
-  if (current.includes(startText) && current.includes(endText)) return true;
-  await clearAndType(input, startText === endText ? startText : `${startText} - ${endText}`);
-  const typed = await input.inputValue().catch(() => "");
-  if (typed.includes(startText) && (startText === endText || typed.includes(endText))) return true;
+  if (displayedDatesMatch(current, startIso, endIso)) return true;
+  const startText = formatUsDate(startIso);
+  const endText = formatUsDate(endIso);
+  const readonly = await input.getAttribute("readonly");
+  if (readonly == null) {
+    await clearAndType(input, startIso === endIso ? startText : `${startText} - ${endText}`);
+    const typed = await input.inputValue().catch(() => "");
+    if (displayedDatesMatch(typed, startIso, endIso)) return true;
+  }
   await input.click({ timeout: 8000 });
   await waitForQuiet(page, 400);
-  const clickDay = async (iso: string) => {
-    const day = String(Number(iso.slice(8, 10)));
-    const button = page.locator("button.MuiPickersDay-root, [role='gridcell'] button, button[aria-label]").filter({ hasText: new RegExp(`^${day}$`) }).first();
-    if (!(await button.count())) return false;
-    await button.click({ timeout: 4000 });
-    await waitForQuiet(page, 200);
-    return true;
-  };
-  if (!(await clickDay(start || end))) return false;
-  if ((end || start) !== (start || end) && !(await clickDay(end || start))) return false;
+  if (!(await clickTtDay(page, startIso))) return false;
+  if (endIso !== startIso && !(await clickTtDay(page, endIso))) return false;
   const ok = page.getByRole("button", { name: /^ok$/i }).first();
   if (await ok.count()) await ok.click({ timeout: 4000 }).catch(() => undefined);
   const shown = await input.inputValue().catch(() => "");
-  return shown.includes(startText) && (startText === endText || shown.includes(endText) || shown.includes(String(Number((end || start).slice(8, 10)))));
+  return displayedDatesMatch(shown, startIso, endIso);
 }
 
 async function setLabeledNumber(page: Page, label: string, value: string) {

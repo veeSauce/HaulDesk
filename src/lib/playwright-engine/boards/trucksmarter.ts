@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright";
 import { extractEmail } from "@/lib/pick-email";
 import { clearAndType, clearFirst, pressEscape, waitForQuiet } from "@/lib/playwright-engine/interact";
 import { failClosedLoads, isRealCityState, parseCityState, parseMoney, parseNumber, titleCase, validBoardLoad } from "@/lib/playwright-engine/parse";
+import { displayedDatesMatch } from "@/lib/playwright-engine/dates";
 import { parsePlaceQuery, placeTextMatches, waitForMatchingOption } from "@/lib/playwright-engine/place";
 
 export const TRUCKSMARTER_TRAILERS: Record<string, string> = {
@@ -186,32 +187,30 @@ async function setChipValue(page: Page, chip: string, value: string, secondValue
 function parseIsoDate(value: string) {
   const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!match) return null;
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-}
-
-function dateLabel(date: Date) {
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
-
-function dateRangeShown(shown: string, start: Date, end: Date) {
-  if (!shown) return false;
-  const startBit = dateLabel(start);
-  if (!shown.includes(startBit)) return false;
-  if (start.getTime() === end.getTime()) return true;
-  return shown.includes(dateLabel(end));
+  return { iso: `${match[1]}-${match[2]}-${match[3]}`, date: new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) };
 }
 
 async function clickCalendarDay(page: Page, date: Date) {
   const label = date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  const monthLabel = date.toLocaleDateString("en-US", { month: "long", year: "numeric" });
   for (let step = 0; step < 14; step += 1) {
+    const grid = page.locator('[role="grid"][aria-label]').first();
+    const shownMonth = (await grid.getAttribute("aria-label").catch(() => "")) || "";
+    if (shownMonth && shownMonth !== monthLabel) {
+      const current = new Date(`${shownMonth} 1`);
+      const forward = Number.isNaN(current.getTime()) || current < new Date(date.getFullYear(), date.getMonth(), 1);
+      const nav = page.locator(`button[aria-label="${forward ? "Next month" : "Previous month"}"]`).first();
+      if (!(await nav.count()) || !(await nav.isVisible().catch(() => false))) return false;
+      await nav.click({ timeout: 4000 });
+      await waitForQuiet(page, 150);
+      continue;
+    }
     const day = page.locator(`button[aria-label="${label}"]`).first();
     if (await day.count() && await day.isVisible().catch(() => false)) {
       await day.click({ timeout: 4000 });
       await waitForQuiet(page, 150);
       return true;
     }
-    const grid = page.locator('[role="grid"][aria-label]').first();
-    const shownMonth = (await grid.getAttribute("aria-label").catch(() => "")) || "";
     const current = shownMonth ? new Date(`${shownMonth} 1`) : null;
     const forward = !current || Number.isNaN(current.getTime()) || current < new Date(date.getFullYear(), date.getMonth(), 1);
     const nav = page.locator(`button[aria-label="${forward ? "Next month" : "Previous month"}"]`).first();
@@ -230,28 +229,30 @@ async function setDateRange(page: Page, startValue: string, endValue: string) {
   const input = page.locator('input[name="dateRange"]');
   if (!(await input.count())) return false;
   const current = await input.inputValue().catch(() => "");
-  if (dateRangeShown(current, start, end)) return true;
+  if (displayedDatesMatch(current, start.iso, end.iso)) return true;
   const clear = page.locator('button[aria-label="Clear value"]');
   if (await clear.count()) await clear.first().click({ timeout: 4000 }).catch(() => undefined);
   await waitForQuiet(page, 150);
   const readonly = await input.getAttribute("readonly");
   if (readonly == null) {
-    const typed = `${start.toLocaleDateString("en-US")} - ${end.toLocaleDateString("en-US")}`;
+    const typed = start.iso === end.iso
+      ? start.date.toLocaleDateString("en-US")
+      : `${start.date.toLocaleDateString("en-US")} - ${end.date.toLocaleDateString("en-US")}`;
     await clearAndType(input, typed);
     const typedValue = await input.inputValue().catch(() => "");
-    if (dateRangeShown(typedValue, start, end)) return true;
+    if (displayedDatesMatch(typedValue, start.iso, end.iso)) return true;
   }
   await input.click({ timeout: 8000 });
   await waitForQuiet(page, 300);
-  if (!(await clickCalendarDay(page, start))) return false;
-  if (end.getTime() !== start.getTime() && !(await clickCalendarDay(page, end))) return false;
+  if (!(await clickCalendarDay(page, start.date))) return false;
+  if (start.iso !== end.iso && !(await clickCalendarDay(page, end.date))) return false;
   const apply = page.getByRole("button", { name: /^(apply|done|ok|save)$/i }).first();
   if (await apply.count() && await apply.isVisible().catch(() => false)) {
     await apply.click({ timeout: 4000 }).catch(() => undefined);
     await waitForQuiet(page, 150);
   }
   const next = await input.inputValue().catch(() => "");
-  return dateRangeShown(next, start, end);
+  return displayedDatesMatch(next, start.iso, end.iso);
 }
 
 export async function applyTruckSmarterFilters(page: Page, params: TruckSmarterSearchParams, beforeSearch?: () => void | Promise<void>) {
