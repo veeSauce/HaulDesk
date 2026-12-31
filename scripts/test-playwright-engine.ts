@@ -70,6 +70,29 @@ await withFixture("scripts/fixtures/login-password-2fa-text-fixture.html", async
   check("login page with verification-code text does not trigger twoFactor", snapshot.twoFactor === false, JSON.stringify(snapshot));
 });
 
+await withFixture("scripts/fixtures/login-auth0-delayed-fixture.html", async (url) => {
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  const started = Date.now();
+  await fillLoginForm(page, "dispatcher@example.com", "secret-password");
+  const elapsed = Date.now() - started;
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { email: string; passwordFilled: boolean; submitted: boolean; mountedAfterMs: number } }).__fixture);
+  const status = await page.locator("#status").innerText();
+  check("delayed Auth0 Lock waits for the mounted form", elapsed >= 1400, String(elapsed));
+  check("delayed Auth0 Lock fills the email field", fixture.email === "dispatcher@example.com", fixture.email);
+  check("delayed Auth0 Lock fills the password field", fixture.passwordFilled === true);
+  check("delayed Auth0 Lock submits both fields", fixture.submitted === true && status === "submitted", JSON.stringify({ status, submitted: fixture.submitted, mountedAfterMs: fixture.mountedAfterMs }));
+});
+
+await withFixture("scripts/fixtures/login-2step-fixture.html", async (url) => {
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await fillLoginForm(page, "dispatcher@example.com", "secret-password");
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { email: string; passwordFilled: boolean; submitted: boolean } }).__fixture);
+  const status = await page.locator("#status").innerText();
+  check("2-step login fills the email field", fixture.email === "dispatcher@example.com", fixture.email);
+  check("2-step login fills the password field", fixture.passwordFilled === true);
+  check("2-step login submits both fields", fixture.submitted === true && status === "submitted", JSON.stringify({ status, submitted: fixture.submitted }));
+});
+
 await withFixture("scripts/fixtures/login-2fa-fixture.html", async (url) => {
   await page.goto(url);
   const beforeLogin = await readLoginSnapshot(page);
@@ -77,6 +100,9 @@ await withFixture("scripts/fixtures/login-2fa-fixture.html", async (url) => {
   await fillLoginForm(page, "dispatcher@example.com", "secret-password");
   const afterLogin = await page.locator("#status").innerText();
   check("login fixture reaches 2FA", afterLogin === "needs-2fa", afterLogin);
+  await fillLoginForm(page, "dispatcher@example.com", "secret-password");
+  const afterSecondFill = await page.locator("#status").innerText();
+  check("second login fill leaves a 2FA page in place", afterSecondFill === "needs-2fa", afterSecondFill);
   const twoFactorPage = await readLoginSnapshot(page);
   check("genuine 2FA page with a visible OTP input triggers twoFactor", twoFactorPage.twoFactor === true, JSON.stringify(twoFactorPage));
   check("genuine 2FA page has a code input and no password field", twoFactorPage.hasCodeInput === true && twoFactorPage.hasPassword === false, JSON.stringify(twoFactorPage));

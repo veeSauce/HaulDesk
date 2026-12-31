@@ -105,16 +105,147 @@ export async function waitForLoginTransition(
   return snapshot;
 }
 
+const EMAIL_INPUT_SELECTOR = [
+  'input[type="email"]',
+  'input[name="email"]',
+  'input[name="username"]',
+  "input#username",
+  'input[autocomplete="username"]',
+  'input[autocomplete="email"]',
+  'input[placeholder*="example.com" i]',
+  'input[placeholder*="email" i]',
+].join(", ");
+
+const PASSWORD_INPUT_SELECTOR = 'input[type="password"]';
+const LOGIN_FORM_TIMEOUT_MS = 15_000;
+const PASSWORD_STEP_TIMEOUT_MS = 10_000;
+
+type LoginSurface = "form" | "challenge" | "twoFactor" | "signedIn";
+
+async function firstVisible(locator: Locator) {
+  const count = await locator.count();
+  for (let i = 0; i < count; i += 1) {
+    const item = locator.nth(i);
+    if (await item.isVisible().catch(() => false)) return item;
+  }
+  return null;
+}
+
+function emailInputs(page: Page) {
+  return page.locator(EMAIL_INPUT_SELECTOR);
+}
+
+function passwordInputs(page: Page) {
+  return page.locator(PASSWORD_INPUT_SELECTOR);
+}
+
+function looksLikeLoginUrl(href: string) {
+  return /login|signin|sign-in|auth0|oauth|\/u\/login|identifier/i.test(href);
+}
+
+async function loginSurface(page: Page): Promise<LoginSurface | null> {
+  const snapshot = await readLoginSnapshot(page);
+  if (snapshot.challenge) return "challenge";
+  if (snapshot.twoFactor || (snapshot.hasCodeInput && !snapshot.hasPassword)) return "twoFactor";
+  if (await firstVisible(emailInputs(page)) || await firstVisible(passwordInputs(page))) return "form";
+  return null;
+}
+
+async function signedInWithoutLoginForm(page: Page) {
+  const snapshot = await readLoginSnapshot(page);
+  if (snapshot.challenge || snapshot.hasPassword || snapshot.hasCodeInput) return false;
+  if (await firstVisible(emailInputs(page))) return false;
+  return !looksLikeLoginUrl(snapshot.href);
+}
+
+async function waitForLoginSurface(page: Page, timeoutMs: number): Promise<LoginSurface> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const surface = await loginSurface(page);
+    if (surface) return surface;
+    await page.waitForTimeout(200);
+  }
+  const surface = await loginSurface(page);
+  if (surface) return surface;
+  if (await signedInWithoutLoginForm(page)) return "signedIn";
+  throw new Error("Login form did not appear");
+}
+
+async function waitForPasswordStep(page: Page, timeoutMs: number): Promise<"password" | "challenge" | "twoFactor" | "signedIn"> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const snapshot = await readLoginSnapshot(page);
+    if (snapshot.challenge) return "challenge";
+    if (snapshot.twoFactor || (snapshot.hasCodeInput && !snapshot.hasPassword)) return "twoFactor";
+    if (await firstVisible(passwordInputs(page))) return "password";
+    await page.waitForTimeout(200);
+  }
+  const snapshot = await readLoginSnapshot(page);
+  if (snapshot.challenge) return "challenge";
+  if (snapshot.twoFactor || (snapshot.hasCodeInput && !snapshot.hasPassword)) return "twoFactor";
+  if (await firstVisible(passwordInputs(page))) return "password";
+  if (await signedInWithoutLoginForm(page)) return "signedIn";
+  throw new Error("Login form did not appear");
+}
+
+async function clickLoginSubmit(page: Page) {
+  const auth0 = await firstVisible(page.locator("button.auth0-lock-submit"));
+  if (auth0) {
+    await auth0.click({ timeout: 8000 });
+    return;
+  }
+  const submit = await firstVisible(page.locator('button[type="submit"]'));
+  if (submit) {
+    await submit.click({ timeout: 8000 });
+    return;
+  }
+  const named = await firstVisible(page.getByRole("button", { name: /log in|sign in|continue|submit|next/i }));
+  if (named) {
+    await named.click({ timeout: 8000 });
+    return;
+  }
+  await page.keyboard.press("Enter");
+}
+
+async function fillVisibleEmail(page: Page, email: string) {
+  const emailInput = await firstVisible(emailInputs(page));
+  if (!emailInput) return false;
+  await clearAndType(emailInput, email);
+  const typed = await emailInput.inputValue().catch(() => "");
+  if (typed !== email) throw new Error("Login email field did not receive the typed value");
+  return true;
+}
+
+async function fillVisiblePassword(page: Page, password: string) {
+  const passwordInput = await firstVisible(passwordInputs(page));
+  if (!passwordInput) return false;
+  await clearAndType(passwordInput, password);
+  return true;
+}
+
 export async function fillLoginForm(page: Page, email: string, password: string) {
-  const emailInput = page.locator('input[type="email"], input[name="email"], input[name="username"], input#username, input[autocomplete="username"], input[autocomplete="email"]').first();
-  const passwordInput = page.locator('input[type="password"]').first();
-  if (await emailInput.count()) await clearAndType(emailInput, email);
-  if (await passwordInput.isVisible().catch(() => false)) await clearAndType(passwordInput, password);
-  const button = page.getByRole("button", { name: /log in|sign in|continue|submit|next/i }).first();
-  if (await button.count()) await button.click({ timeout: 8000 });
-  else await page.keyboard.press("Enter");
+  const initial = await waitForLoginSurface(page, LOGIN_FORM_TIMEOUT_MS);
+  if (initial !== "form") return initial === "twoFactor" ? "email" : "password";
+
+  await fillVisibleEmail(page, email);
+
+  if (await firstVisible(passwordInputs(page))) {
+    await fillVisiblePassword(page, password);
+    await clickLoginSubmit(page);
+    await waitForQuiet(page, 1200);
+    return "password";
+  }
+
+  await clickLoginSubmit(page);
+  await waitForQuiet(page, 400);
+
+  const next = await waitForPasswordStep(page, PASSWORD_STEP_TIMEOUT_MS);
+  if (next !== "password") return next === "twoFactor" ? "email" : "password";
+
+  await fillVisiblePassword(page, password);
+  await clickLoginSubmit(page);
   await waitForQuiet(page, 1200);
-  return (await passwordInput.count()) ? "password" : "email";
+  return "password";
 }
 
 export async function fillVerificationCode(page: Page, code: string) {

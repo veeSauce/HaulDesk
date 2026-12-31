@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /><title>Trucker Tools — Book A Load</title></head>
+<body>
+  <p id="status">waiting</p>
+  <div id="root"></div>
+  <script>
+    window.__fixture = { email: "", passwordFilled: false, submitted: false, mountedAfterMs: 0 };
+    const started = Date.now();
+    setTimeout(() => {
+      window.__fixture.mountedAfterMs = Date.now() - started;
+      document.getElementById("root").innerHTML = `
+        <form id="lock">
+          <input type="email" name="email" autocomplete="email" placeholder="yours@example.com" />
+          <input type="password" name="password" placeholder="your password" />
+          <button type="submit" class="auth0-lock-submit">LOG IN &gt;</button>
+        </form>`;
+      document.getElementById("status").textContent = "form-ready";
+      document.getElementById("lock").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const email = document.querySelector('input[type="email"]').value;
+        const password = document.querySelector('input[type="password"]').value;
+        window.__fixture.email = email;
+        window.__fixture.passwordFilled = password.length > 0;
+        window.__fixture.submitted = email === "dispatcher@example.com" && password === "secret-password";
+        document.getElementById("status").textContent = window.__fixture.submitted ? "submitted" : "blank-submit";
+      });
+    }, 1500);
+  </script>
+</body>
+</html>
