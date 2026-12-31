@@ -25,6 +25,7 @@
     </div>
   </div>
   <label>Equipment <input id="equipment" type="text" /></label>
+  <label>Pickup date <input id="dates" placeholder="MM/DD/YYYY" aria-label="Pickup date" value="" /></label>
   <button type="button" id="advanced">Show advanced search</button>
   <div id="advanced-fields" hidden>
     <label>Origin search radius <input aria-label="Origin search radius" value="50" /></label>
@@ -38,7 +39,7 @@
     <tbody id="results"></tbody>
   </table>
   <script>
-    window.__fixture = { searched: false, origin: "", destination: "", dho: "", dhd: "" };
+    window.__fixture = { searched: false, origin: "", destination: "", dho: "", dhd: "", dates: "" };
     function bindMode(modeId, inputId, listId) {
       const mode = document.getElementById(modeId);
       const input = document.getElementById(inputId);
@@ -56,12 +57,19 @@
       });
       input.addEventListener("input", () => {
         list.hidden = !input.value;
-        list.innerHTML = input.value ? `<div role="option" class="MuiAutocomplete-option">${input.value}, ${/chicago/i.test(input.value) ? "IL" : /detroit/i.test(input.value) ? "MI" : "TX"}</div>` : "";
-        const option = list.querySelector("[role=option]");
-        if (option) option.addEventListener("click", () => {
+        const city = input.value.split(",")[0];
+        const options = /chicago/i.test(city)
+          ? ["Chicago, Missouri", "Chicago, Illinois"]
+          : /detroit/i.test(city)
+            ? ["Detroit, Ohio", "Detroit, Michigan"]
+            : /springfield/i.test(city)
+              ? ["Springfield, MO", "Springfield, IL"]
+              : [`${city}, TX`];
+        list.innerHTML = input.value ? options.map((item) => `<div role="option" class="MuiAutocomplete-option">${item}</div>`).join("") : "";
+        list.querySelectorAll("[role=option]").forEach((option) => option.addEventListener("click", () => {
           input.value = option.textContent;
           list.hidden = true;
-        });
+        }));
       });
     }
     bindMode("origin-mode", "origin", "origin-list");
@@ -75,6 +83,7 @@
       window.__fixture.destination = document.getElementById("destination").value;
       window.__fixture.dho = document.querySelector('[aria-label="Origin search radius"]').value;
       window.__fixture.dhd = document.querySelector('[aria-label="Destination search radius"]').value;
+      window.__fixture.dates = document.getElementById("dates").value;
       document.getElementById("results").innerHTML = "<tr><td>Chicago, IL</td><td>Detroit, MI</td><td>$3,050 · $3.67/mi</td></tr>";
     });
   </script>

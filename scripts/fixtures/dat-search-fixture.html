@@ -6,8 +6,10 @@
 </head>
 <body>
   <label>Origin <input aria-label="Origin" value="Dallas, TX" /></label>
+  <div id="origin-list" role="listbox" hidden></div>
   <label>DH-O <input aria-label="DH-O" value="50" /></label>
   <label>Destination <input aria-label="Destination" value="Houston, TX" /></label>
+  <div id="dest-list" role="listbox" hidden></div>
   <label>DH-D <input aria-label="DH-D" value="50" /></label>
   <label>Equipment Type <input aria-label="Equipment Type" value="" /></label>
   <label>Load Type <input aria-label="Load Type" value="Full & Partial" /></label>
@@ -21,6 +23,27 @@
   </table>
   <script>
     window.__fixture = { searched: false, values: {} };
+    function bindPlace(label, listId) {
+      const input = document.querySelector(`[aria-label="${label}"]`);
+      const list = document.getElementById(listId);
+      input.addEventListener("input", () => {
+        const city = input.value.split(",")[0];
+        const options = /chicago/i.test(city)
+          ? ["Chicago, Missouri", "Chicago, Illinois"]
+          : /detroit/i.test(city)
+            ? ["Detroit, Ohio", "Detroit, Michigan"]
+            : input.value ? [input.value] : [];
+        list.hidden = !options.length;
+        list.innerHTML = options.map((item) => `<div role="option">${item}</div>`).join("");
+        list.querySelectorAll("[role=option]").forEach((option) => option.addEventListener("click", () => {
+          input.value = option.textContent;
+          list.hidden = true;
+          list.innerHTML = "";
+        }));
+      });
+    }
+    bindPlace("Origin", "origin-list");
+    bindPlace("Destination", "dest-list");
     document.getElementById("search").addEventListener("click", () => {
       window.__fixture.searched = true;
       window.__fixture.values = {

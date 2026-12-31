@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>TruckSmarter missing filters fixture</title>
+</head>
+<body>
+  <form class="LoadBoardSearchForm_root__YV4Av">
+    <label class="LoadBoardSearchForm_pickup__iipjF">
+      <span>Pickup *</span>
+      <input name="pickupLocations" role="combobox" aria-controls="pickup-list" aria-expanded="false" value="" />
+      <div id="pickup-list" role="listbox"></div>
+    </label>
+    <label class="LoadBoardSearchForm_delivery__l9S6z">
+      <span>Delivery</span>
+      <input name="deliveryLocations" role="combobox" aria-controls="delivery-list" aria-expanded="false" value="" />
+      <div id="delivery-list" role="listbox"></div>
+    </label>
+    <button type="button" role="combobox" data-name="trailerTypes">Select an option</button>
+    <div role="listbox">
+      <div role="option">(V) Dry Van</div>
+    </div>
+    <label class="LoadBoardSearchForm_dateRange__goqvE">
+      <span>Pickup Date</span>
+      <input name="dateRange" readonly value="Jan 10 - Jan 12, 2026" />
+    </label>
+    <div class="LoadBoardSearchForm_chips__BE7Wu">
+      <div class="DallasFormChip_root__CoWht" role="button">Radius</div>
+    </div>
+    <div class="LoadBoardSearchForm_submitButtonContainer__uV_4M">
+      <button type="submit">Search</button>
+    </div>
+  </form>
+  <script>
+    window.__fixture = { searchClicked: false };
+    function bind(name) {
+      const input = document.querySelector(`input[name="${name}"]`);
+      const list = document.getElementById(input.getAttribute("aria-controls"));
+      input.addEventListener("input", () => {
+        list.innerHTML = input.value ? `<div role="option">${input.value}</div>` : "";
+        const option = list.querySelector("[role=option]");
+        if (option) option.addEventListener("click", () => {
+          input.value = option.textContent;
+        });
+      });
+    }
+    bind("pickupLocations");
+    bind("deliveryLocations");
+    document.querySelector('button[data-name="trailerTypes"]').addEventListener("click", () => undefined);
+    document.querySelector("[role=option]").addEventListener("click", (event) => {
+      document.querySelector('button[data-name="trailerTypes"]').textContent = event.target.textContent;
+    });
+    document.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.__fixture.searchClicked = true;
+    });
+  </script>
+</body>
+</html>

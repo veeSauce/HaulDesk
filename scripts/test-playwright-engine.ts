@@ -4,11 +4,15 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { applyDatOneFilters, loadsFromDatTable } from "../src/lib/playwright-engine/boards/dat-one";
 import { applyTruckerToolsFilters, loadsFromTruckerToolsPage } from "../src/lib/playwright-engine/boards/trucker-tools";
-import { applyTruckSmarterFilters } from "../src/lib/playwright-engine/boards/trucksmarter";
+import { applyTruckSmarterFilters, loadsFromTruckSmarterBodies, normalizeTruckSmarterLoad } from "../src/lib/playwright-engine/boards/trucksmarter";
 import { fillLoginForm, fillVerificationCode, readLoginSnapshot } from "../src/lib/playwright-engine/login";
 import { failClosedLoads, failClosedNote, isRealCityState, parseMoney } from "../src/lib/playwright-engine/parse";
+import { placeTextMatches, suggestionScore } from "../src/lib/playwright-engine/place";
 import { applyTwoFaEvent, connectionLabel, isTwoFactorText } from "../src/lib/playwright-engine/twofa";
 import { clearAndType } from "../src/lib/playwright-engine/interact";
+import { applyScoutFallback } from "../src/lib/scout";
+import { applyScoutSearchFilters } from "../src/lib/search-filters";
+import type { LoadRecord, ScoutResult, SourceStatus } from "../src/lib/types";
 
 const root = path.join(process.cwd());
 const failures: string[] = [];
@@ -51,6 +55,78 @@ check("real city/state accepted", isRealCityState("Chicago", "IL"));
 check("posted rate keeps thousands", parseMoney("$3,050") === 3050);
 check("fail-closed drops unfiltered loads", failClosedLoads(false, [{ id: 1 }]).length === 0);
 check("fail-closed note names the board", /TruckSmarter error:/.test(failClosedNote("TruckSmarter", "Pickup could not be set.")));
+check("suggestion score rejects the same city in another state", suggestionScore("Chicago, Missouri", "Chicago", "IL") < 0);
+check("suggestion score accepts a full state name", suggestionScore("Chicago, Illinois", "Chicago", "IL") > 0);
+check("place text matches a full state name", placeTextMatches("Chicago, Illinois", "Chicago", "IL"));
+check("place text rejects the same city in another state", !placeTextMatches("Chicago, Missouri", "Chicago", "IL"));
+
+const unrated = normalizeTruckSmarterLoad({
+  originCity: "Gary",
+  originState: "IN",
+  destCity: "Detroit",
+  destState: "MI",
+  loadedMiles: 280,
+  pickupDate: "2026-12-31",
+  broker: "Lane Broker",
+});
+check("TruckSmarter parser keeps nearby unrated loads", Boolean(unrated && unrated.originCity === "Gary" && unrated.postedRate == null), JSON.stringify(unrated));
+check("TruckSmarter body parser keeps unrated loads", loadsFromTruckSmarterBodies([JSON.stringify({ loads: [unrated] })]).length === 1);
+
+const nearbyBoardLoad = {
+  id: "ts-gary",
+  source: "TruckSmarter",
+  sourceId: "gary",
+  sourceUrl: "",
+  sourceKind: "live",
+  originCity: "Gary",
+  originState: "IN",
+  destCity: "Detroit",
+  destState: "MI",
+  equipment: "Van",
+  equipmentGroup: "van",
+  loadSize: "",
+  weightLbs: 40000,
+  pickupDate: "2026-12-31",
+  loadedMiles: 280,
+  loadedMilesBasis: "",
+  deadheadMiles: 30,
+  postedRate: null,
+  rateNote: "No rate posted",
+  loadedRpm: null,
+  allInRpm: null,
+  broker: "Lane Broker",
+  qualityScore: 0,
+  scoreBasis: "",
+  scoreBreakdown: {},
+  counterOffer: null,
+  meetsTargetRpm: false,
+  withinMaxDeadhead: true,
+  equipmentMatch: 1,
+} as LoadRecord;
+check(
+  "dashboard keeps nearby unrated board loads inside the requested radius",
+  applyScoutSearchFilters([nearbyBoardLoad], { dateStart: "2026-12-30", dateEnd: "2027-01-03", maxDeadhead: 150, loadType: "both", lengthFt: null, searchBackHours: 24 }).length === 1,
+);
+
+const failedStatus: SourceStatus = {
+  id: "trucksmarter",
+  board: "TruckSmarter",
+  url: "",
+  kind: "live",
+  ok: false,
+  loads: 0,
+  withRate: 0,
+  fetchedAt: null,
+  note: "TruckSmarter error: Pickup Date could not be set to the requested range on TruckSmarter. HaulDesk returned 0 loads from TruckSmarter and did not fall back to unfiltered freight.",
+  badge: "LIVE",
+};
+const cachedBoard = {
+  fetchedAt: "2026-12-30T00:00:00.000Z",
+  loads: [{ ...nearbyBoardLoad, sourceKind: "live" }],
+} as ScoutResult;
+const fallback = applyScoutFallback([], [failedStatus], cachedBoard);
+check("failed TruckSmarter search does not restore cached loads", fallback.loads.length === 0, JSON.stringify(fallback.loads));
+check("failed TruckSmarter search keeps a single board error", fallback.statuses[0]?.note === failedStatus.note, fallback.statuses[0]?.note);
 
 async function main() {
 const browser = await chromium.launch({ headless: true });
@@ -143,11 +219,64 @@ await withFixture("scripts/fixtures/ts-place-fixture.html", async (url) => {
   const pickupText = await page.locator("label.LoadBoardSearchForm_pickup__iipjF").innerText();
   const deliveryText = await page.locator("label.LoadBoardSearchForm_delivery__l9S6z").innerText();
   const trailer = await page.locator('button[data-name="trailerTypes"]').innerText();
+  const dateText = await page.locator('input[name="dateRange"]').inputValue();
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searchClicked: boolean; radius: string; destRadius: string; weight: string; length: string; dateStart: string; dateEnd: string; pickup: string; delivery: string } }).__fixture);
   check("TruckSmarter filters apply", applied.ok, applied.reason);
-  check("TruckSmarter pickup is Chicago", /Chicago, IL/.test(pickupText) && !/Dallas, TX/.test(pickupText), pickupText);
-  check("TruckSmarter delivery is Detroit", /Detroit, MI/.test(deliveryText), deliveryText);
+  check("TruckSmarter pickup is Chicago", /Chicago/.test(pickupText) && /IL|Illinois/.test(pickupText) && !/Dallas, TX/.test(pickupText) && !/Missouri/.test(pickupText), pickupText);
+  check("TruckSmarter delivery is Detroit", /Detroit/.test(deliveryText) && /MI|Michigan/.test(deliveryText) && !/Ohio/.test(deliveryText), deliveryText);
   check("TruckSmarter trailer is Dry Van", /\(V\) Dry Van/.test(trailer), trailer);
   check("TruckSmarter listboxes close", (await pickup.getAttribute("aria-expanded")) !== "true");
+  check("TruckSmarter date range is applied", /Dec 30/.test(dateText) && /Jan 3/.test(dateText), dateText);
+  check("TruckSmarter radius weight and length chips apply", fixture.radius === "150" && fixture.destRadius === "150" && fixture.weight === "42000" && fixture.length === "53", JSON.stringify(fixture));
+  check("TruckSmarter search runs only after filters apply", fixture.searchClicked === true);
+});
+
+await withFixture("scripts/fixtures/ts-place-fixture.html", async (url) => {
+  await page.goto(url);
+  let applied = { ok: false, reason: "TruckSmarter empty destination search threw." };
+  try {
+    applied = await applyTruckSmarterFilters(page, {
+      origin: "Chicago, IL",
+      destination: "",
+      equipmentLabels: ["V"],
+      equipmentCodes: ["V"],
+      maxWeightLbs: null,
+      dateStart: "",
+      dateEnd: "",
+      maxDeadhead: 150,
+      destDeadhead: 150,
+      lengthFt: null,
+    });
+  } catch (error) {
+    applied = { ok: false, reason: error instanceof Error ? error.message : "TruckSmarter empty destination search threw." };
+  }
+  const deliveryText = await page.locator("label.LoadBoardSearchForm_delivery__l9S6z").innerText();
+  check("TruckSmarter empty destination still searches", applied.ok, applied.reason);
+  check("TruckSmarter empty destination clears leftover Detroit", !/Detroit/.test(deliveryText), deliveryText);
+});
+
+await withFixture("scripts/fixtures/ts-missing-filters-fixture.html", async (url) => {
+  await page.goto(url);
+  let applied = { ok: true, reason: "" };
+  try {
+    applied = await applyTruckSmarterFilters(page, {
+      origin: "Chicago, IL",
+      destination: "Detroit, MI",
+      equipmentLabels: ["V"],
+      equipmentCodes: ["V"],
+      maxWeightLbs: 42000,
+      dateStart: "2026-12-30",
+      dateEnd: "2027-01-03",
+      maxDeadhead: 150,
+      destDeadhead: 150,
+      lengthFt: 53,
+    });
+  } catch (error) {
+    applied = { ok: false, reason: error instanceof Error ? error.message : "TruckSmarter missing-filter search threw." };
+  }
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searchClicked: boolean } }).__fixture);
+  check("TruckSmarter fails closed when the date picker cannot apply the range", applied.ok === false && /Pickup Date|Radius|Weight|Trailer length/.test(applied.reason), applied.reason);
+  check("TruckSmarter does not search after a filter failure", fixture.searchClicked === false);
 });
 
 await withFixture("scripts/fixtures/tt-search-fixture.html", async (url) => {
@@ -158,19 +287,20 @@ await withFixture("scripts/fixtures/tt-search-fixture.html", async (url) => {
     equipmentLabels: [],
     equipmentAll: true,
     maxWeightLbs: null,
-    dateStart: "",
-    dateEnd: "",
+    dateStart: "2026-12-30",
+    dateEnd: "2027-01-03",
     maxDeadhead: 150,
     destDeadhead: 125,
     loadType: "both",
     lengthFt: null,
   });
-  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searched: boolean; origin: string; destination: string; dho: string; dhd: string } }).__fixture);
+  const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searched: boolean; origin: string; destination: string; dho: string; dhd: string; dates: string } }).__fixture);
   check("Trucker Tools filters apply", applied.ok, applied.reason);
-  check("Trucker Tools origin switched and filled", /Chicago/.test(fixture.origin), JSON.stringify(fixture));
-  check("Trucker Tools destination switched and filled", /Detroit/.test(fixture.destination), JSON.stringify(fixture));
+  check("Trucker Tools origin switched and filled", /Chicago/.test(fixture.origin) && /IL|Illinois/.test(fixture.origin) && !/Missouri/.test(fixture.origin), JSON.stringify(fixture));
+  check("Trucker Tools destination switched and filled", /Detroit/.test(fixture.destination) && /MI|Michigan/.test(fixture.destination) && !/Ohio/.test(fixture.destination), JSON.stringify(fixture));
   check("Trucker Tools DH-O radius set", fixture.dho === "150", fixture.dho);
   check("Trucker Tools DH-D radius set", fixture.dhd === "125", fixture.dhd);
+  check("Trucker Tools date range set", /12\/30\/2026/.test(fixture.dates) && /01\/03\/2027/.test(fixture.dates), fixture.dates);
   const loads = await loadsFromTruckerToolsPage(page);
   check("Trucker Tools parser keeps City, ST rows and rates", loads.length === 1 && loads[0].postedRate === 3050, JSON.stringify(loads));
 });
@@ -197,8 +327,8 @@ await withFixture("scripts/fixtures/dat-search-fixture.html", async (url) => {
   });
   const fixture = await page.evaluate(() => (window as unknown as { __fixture: { searched: boolean; values: Record<string, string> } }).__fixture);
   check("DAT One filters apply", applied.ok, applied.reason);
-  check("DAT One origin cleared then filled", fixture.values.origin === "Chicago, IL", JSON.stringify(fixture.values));
-  check("DAT One destination cleared then filled", fixture.values.destination === "Detroit, MI", JSON.stringify(fixture.values));
+  check("DAT One origin cleared then filled", /Chicago/.test(fixture.values.origin) && /IL|Illinois/.test(fixture.values.origin) && !/Missouri/.test(fixture.values.origin), JSON.stringify(fixture.values));
+  check("DAT One destination cleared then filled", /Detroit/.test(fixture.values.destination) && /MI|Michigan/.test(fixture.values.destination) && !/Ohio/.test(fixture.values.destination), JSON.stringify(fixture.values));
   check("DAT One DH-O and DH-D set", fixture.values.dho === "150" && fixture.values.dhd === "125", JSON.stringify(fixture.values));
   const loads = await loadsFromDatTable(page);
   check("DAT One parser keeps total rate", loads.length === 1 && loads[0].postedRate === 3050, JSON.stringify(loads));

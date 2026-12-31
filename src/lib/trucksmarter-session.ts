@@ -303,7 +303,10 @@ async function runRefresh(jobId: number, params: TruckSmarterSearchParams) {
       return;
     }
     setPhase("syncing", "Searching TruckSmarter with the current HaulDesk filters.");
-    const applied = await applyTruckSmarterFilters(handle.page, params);
+    state().bodies = [];
+    const applied = await applyTruckSmarterFilters(handle.page, params, () => {
+      state().bodies = [];
+    });
     if (!applied.ok) {
       state().loads = [];
       setPhase("live", `TruckSmarter error: ${applied.reason} HaulDesk returned 0 loads from TruckSmarter and did not fall back to unfiltered freight.`);

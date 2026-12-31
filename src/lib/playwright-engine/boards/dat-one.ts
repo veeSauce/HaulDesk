@@ -4,8 +4,9 @@ import { extractEmail } from "@/lib/pick-email";
 import { formatUsDate } from "@/lib/pickup";
 import { money, num, titleCase } from "@/lib/score";
 import { parseAgeMinutes, type LoadTypeFilter } from "@/lib/search-filters";
-import { clearAndType, waitForQuiet } from "@/lib/playwright-engine/interact";
+import { clearAndType, pressEscape, waitForQuiet } from "@/lib/playwright-engine/interact";
 import { failClosedLoads, isRealCityState, parseCityState, validBoardLoad } from "@/lib/playwright-engine/parse";
+import { parsePlaceQuery, placeTextMatches, waitForMatchingOption } from "@/lib/playwright-engine/place";
 
 export type DatSearchParams = {
   origin: string;
@@ -32,15 +33,31 @@ async function fieldByLabel(page: Page, pattern: RegExp) {
   return page.locator("input, textarea, [role=combobox]").filter({ hasText: pattern }).first();
 }
 
-async function fillNamed(page: Page, pattern: RegExp, value: string) {
+async function fillNamed(page: Page, pattern: RegExp, value: string, place = false) {
   if (!value) return true;
   const field = await fieldByLabel(page, pattern);
   if (!(await field.count())) return false;
-  await clearAndType(field, value);
+  const query = parsePlaceQuery(value);
+  await clearAndType(field, place && query.typed ? query.typed : value);
   await waitForQuiet(page, 400);
-  const option = page.locator('[role="option"]').filter({ hasText: new RegExp(value.split(",")[0].trim(), "i") }).first();
-  if (await option.count()) await option.click({ timeout: 5000 }).catch(() => undefined);
-  return true;
+  const options = page.locator('[role="option"]');
+  if (await options.count()) {
+    if (place) {
+      const option = await waitForMatchingOption(page, options, query.city, query.state, 1500);
+      if (!option) return false;
+      await option.click({ timeout: 5000 });
+      await pressEscape(page);
+    } else {
+      const option = options.filter({ hasText: new RegExp(value.split(",")[0].trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }).first();
+      if (await option.count()) await option.click({ timeout: 5000 }).catch(() => undefined);
+    }
+  } else if (place && query.state) {
+    const shown = `${await field.inputValue().catch(() => "")} ${await field.locator("xpath=..").innerText().catch(() => "")}`;
+    return placeTextMatches(shown, query.city, query.state);
+  }
+  if (!place) return true;
+  const shown = `${await field.inputValue().catch(() => "")} ${await field.locator("xpath=..").innerText().catch(() => "")}`;
+  return placeTextMatches(shown, query.city, query.state);
 }
 
 function loadTypeLabel(loadType: LoadTypeFilter) {
@@ -49,15 +66,19 @@ function loadTypeLabel(loadType: LoadTypeFilter) {
   return "Full & Partial";
 }
 
-export async function applyDatOneFilters(page: Page, params: DatSearchParams) {
-  if (!(await fillNamed(page, /^origin$/i, params.origin))) {
-    return { ok: false, reason: "Origin could not be set on DAT One." };
+export async function applyDatOneFilters(page: Page, params: DatSearchParams, beforeSearch?: () => void | Promise<void>) {
+  if (!(await fillNamed(page, /^origin$/i, params.origin, true))) {
+    return { ok: false, reason: "Origin could not be set on DAT One to the requested city and state." };
   }
   if (!(await fillNamed(page, /dh-?o|origin deadhead|origin radius/i, String(params.maxDeadhead)))) {
     return { ok: false, reason: "DH-O could not be set on DAT One." };
   }
-  if (params.destination && !(await fillNamed(page, /^destination$|^dest$/i, params.destination))) {
-    return { ok: false, reason: "Destination could not be set on DAT One." };
+  if (params.destination && !(await fillNamed(page, /^destination$|^dest$/i, params.destination, true))) {
+    return { ok: false, reason: "Destination could not be set on DAT One to the requested city and state." };
+  }
+  if (!params.destination) {
+    const dest = await fieldByLabel(page, /^destination$|^dest$/i);
+    if (await dest.count()) await clearAndType(dest, "");
   }
   if (!(await fillNamed(page, /dh-?d|destination deadhead|dest(?:ination)? radius/i, String(params.destDeadhead)))) {
     return { ok: false, reason: "DH-D could not be set on DAT One." };
@@ -83,6 +104,7 @@ export async function applyDatOneFilters(page: Page, params: DatSearchParams) {
   }
   const search = page.getByRole("button", { name: /^search$/i });
   if (!(await search.count())) return { ok: false, reason: "DAT One SEARCH button was not found." };
+  if (beforeSearch) await beforeSearch();
   await search.first().click({ timeout: 8000 });
   return { ok: true, reason: "" };
 }

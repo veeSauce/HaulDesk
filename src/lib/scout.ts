@@ -476,7 +476,7 @@ async function writeCache(owner: string, result: ScoutResult) {
   );
 }
 
-function applyFallback(
+export function applyScoutFallback(
   liveLoads: RawLoad[],
   statuses: SourceStatus[],
   cached: ScoutResult | null,
@@ -485,7 +485,11 @@ function applyFallback(
   const loads = [...liveLoads];
   for (const status of nextStatuses) {
     if (status.ok) continue;
-    if ((status.id === "dat" || status.id === "truckertools" || status.id === "trucksmarter") && status.badge === "NOT CONNECTED") continue;
+    if (status.id === "dat" || status.id === "truckertools" || status.id === "trucksmarter") {
+      status.loads = 0;
+      status.withRate = 0;
+      continue;
+    }
     const cachedLoads = (cached?.loads ?? []).filter(
       (load) => load.source.startsWith(status.board.split(" ")[0]) || load.source === status.board || sourceMatch(load.source, status.id),
     );
@@ -496,9 +500,6 @@ function applyFallback(
       status.withRate = cachedLoads.filter((l) => l.postedRate).length;
       status.fetchedAt = cached?.fetchedAt ?? status.fetchedAt;
       status.note = `${status.note} Showing last cached live snapshot from ${cached?.fetchedAt ?? "earlier run"}.`;
-    } else if (status.id === "dat" || status.id === "truckertools" || status.id === "trucksmarter") {
-      status.loads = 0;
-      status.note = `${status.note} No sample ${status.board} loads are substituted.`;
     } else {
       const sample = SAMPLE_LOADS.filter((load) => sourceMatch(load.source, status.id));
       for (const load of sample) loads.push({ ...load, sourceKind: "sample" });
@@ -545,6 +546,23 @@ async function fetchTruckerTools(preferExtension = false, owner = ""): Promise<{
   const session = truckerToolsSessionPublic();
   const failed = session.phase === "failed" || session.phase === "blocked" || session.phase === "expired" || / error: /i.test(session.note);
   const loads = !failed && (session.connected || session.phase === "syncing") ? truckerToolsSessionLoads() : [];
+  if (failed) {
+    return {
+      loads: [],
+      status: {
+        id: "truckertools",
+        board: "Trucker Tools",
+        url: "https://bookaload.truckertools.com/loads",
+        kind: "live",
+        ok: false,
+        loads: 0,
+        withRate: 0,
+        fetchedAt: session.updatedAt,
+        note: session.note,
+        badge: session.phase === "expired" ? "SESSION EXPIRED" : session.phase === "failed" || session.phase === "blocked" ? "AUTH FAILED" : "LIVE",
+      },
+    };
+  }
   const status: SourceStatus = {
     id: "truckertools",
     board: "Trucker Tools",
@@ -635,10 +653,15 @@ async function fetchDat(city: string, state: string, equipment: string, pickupDa
       : "HaulDesk Companion is connected. DAT One is queried from the signed-in board tab when you click Scout Live Loads.";
   } else if (session.connected || session.phase === "syncing") {
     loads.push(...sessionLoads);
-    status.ok = session.connected;
+    status.ok = session.connected && !datFailed;
     status.kind = "live";
-    status.badge = session.connected ? "LIVE" : status.badge;
+    status.badge = session.connected && !datFailed ? "LIVE" : status.badge;
     status.note = session.note;
+    if (datFailed) {
+      loads.length = 0;
+      status.loads = 0;
+      status.withRate = 0;
+    }
   } else if (session.phase === "blocked" || session.phase === "failed") {
     status.badge = "AUTH FAILED";
     status.note = session.note;
@@ -821,7 +844,7 @@ export async function scoutLoads(options: {
     const truckerToolsResult = await fetchTruckerTools(preferExtension, owner);
     const truckSmarterResult = await fetchTruckSmarter(preferExtension, owner);
     const liveLoads = [...trulos.loads, ...tql.loads, ...l123.loads, ...dat.loads, ...truckerToolsResult.loads, ...truckSmarterResult.loads];
-    const fallback = applyFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status, truckSmarterResult.status], cached);
+    const fallback = applyScoutFallback(liveLoads, [trulos.status, tql.status, l123.status, dat.status, truckerToolsResult.status, truckSmarterResult.status], cached);
     const coverageStatus: SourceStatus = {
       id: "equip-sample",
       board: "Sample equipment coverage",

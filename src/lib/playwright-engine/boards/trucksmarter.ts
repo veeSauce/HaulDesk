@@ -1,7 +1,8 @@
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { extractEmail } from "@/lib/pick-email";
 import { clearAndType, clearFirst, pressEscape, waitForQuiet } from "@/lib/playwright-engine/interact";
 import { failClosedLoads, isRealCityState, parseCityState, parseMoney, parseNumber, titleCase, validBoardLoad } from "@/lib/playwright-engine/parse";
+import { parsePlaceQuery, placeTextMatches, waitForMatchingOption } from "@/lib/playwright-engine/place";
 
 export const TRUCKSMARTER_TRAILERS: Record<string, string> = {
   V: "(V) Dry Van",
@@ -78,17 +79,30 @@ async function clearLocation(page: Page, which: "pickup" | "delivery") {
 }
 
 async function selectLocation(page: Page, which: "pickup" | "delivery", value: string) {
-  if (!value) return which === "delivery";
+  if (!value) {
+    if (which === "delivery") {
+      await clearLocation(page, "delivery");
+      return true;
+    }
+    return false;
+  }
+  const query = parsePlaceQuery(value);
+  if (!query.city) return false;
   await clearLocation(page, which);
   const name = which === "pickup" ? "pickupLocations" : "deliveryLocations";
   const input = page.locator(`input[name="${name}"][role="combobox"]`);
-  await clearAndType(input, value);
+  await clearAndType(input, query.typed);
   await waitForQuiet(page, 700);
   const controls = await input.getAttribute("aria-controls");
   const safeControls = (controls || "").replace(/"/g, "");
   const list = safeControls ? page.locator(`[id="${safeControls}"]`) : page.locator('[role="listbox"]');
-  const option = list.locator('div[role="option"].dallas-option-item_root__lD5Ka, [role="option"]').filter({ hasText: new RegExp(value.split(",")[0].trim(), "i") }).first();
-  if (!(await option.count())) return false;
+  const option = await waitForMatchingOption(
+    page,
+    list.locator('div[role="option"].dallas-option-item_root__lD5Ka, [role="option"]'),
+    query.city,
+    query.state,
+  );
+  if (!option) return false;
   await option.click({ timeout: 8000 });
   await waitForQuiet(page, 300);
   if ((await input.getAttribute("aria-expanded")) === "true") {
@@ -97,8 +111,7 @@ async function selectLocation(page: Page, which: "pickup" | "delivery", value: s
   }
   const closed = (await input.getAttribute("aria-expanded")) !== "true";
   const shown = `${await page.locator(which === "pickup" ? "label.LoadBoardSearchForm_pickup__iipjF" : "label.LoadBoardSearchForm_delivery__l9S6z").innerText()} ${await input.inputValue()}`;
-  const city = value.split(",")[0].trim();
-  return closed && new RegExp(city, "i").test(shown);
+  return closed && placeTextMatches(shown, query.city, query.state);
 }
 
 async function selectTrailer(page: Page, labels: string[]) {
@@ -107,7 +120,7 @@ async function selectTrailer(page: Page, labels: string[]) {
   await button.click({ timeout: 8000 });
   await waitForQuiet(page, 300);
   for (const label of labels) {
-    const option = page.locator('[role="option"], div.dallas-option-item_root__lD5Ka').filter({ hasText: label }).first();
+    const option = page.locator('[role="option"], div.dallas-option-item_root__lD5Ka').filter({ hasText: label }).locator("visible=true").first();
     if (!(await option.count())) return false;
     await option.click({ timeout: 8000 });
     await waitForQuiet(page, 200);
@@ -117,50 +130,161 @@ async function selectTrailer(page: Page, labels: string[]) {
   return labels.some((label) => text.includes(label) || text.includes(label.replace(/^\([^)]+\)\s*/, "")));
 }
 
-async function setChipValue(page: Page, chip: string, value: string) {
-  const chipButton = page.locator(".LoadBoardSearchForm_chips__BE7Wu .DallasFormChip_root__CoWht").filter({ hasText: new RegExp(chip, "i") }).first();
+async function visibleChipInputs(page: Page, chip: string) {
+  const scoped = page.locator('[role="dialog"], [class*="Popover"], [class*="popover"], [class*="DallasFormChip"]').locator('input[type="range"], input[type="number"], input[inputmode="numeric"], input[type="text"]');
+  const visible = (await scoped.locator("visible=true").count())
+    ? scoped.locator("visible=true")
+    : page.locator('input[type="range"], input[type="number"], input[inputmode="numeric"]').locator("visible=true");
+  if (/radius/i.test(chip)) {
+    const ranges = page.locator('input[type="range"]').locator("visible=true");
+    if (await ranges.count()) return ranges;
+  }
+  if (/weight/i.test(chip)) {
+    const weight = page.getByLabel(/weight/i).locator("visible=true");
+    if (await weight.count()) return weight;
+  }
+  if (/length/i.test(chip)) {
+    const length = page.getByLabel(/length/i).locator("visible=true");
+    if (await length.count()) return length;
+  }
+  return visible;
+}
+
+async function setInputValue(page: Page, input: Locator, value: string) {
+  const type = ((await input.getAttribute("type")) || "text").toLowerCase();
+  if (type === "range") {
+    await input.fill(value);
+  } else {
+    await clearFirst(input);
+    await input.fill(value);
+    await input.press("Enter").catch(() => undefined);
+  }
+  await waitForQuiet(page, 120);
+  const shown = await input.inputValue().catch(() => "");
+  return shown === value || Number(shown) === Number(value);
+}
+
+async function setChipValue(page: Page, chip: string, value: string, secondValue?: string) {
+  const chipButton = page.locator(".LoadBoardSearchForm_chips__BE7Wu .DallasFormChip_root__CoWht, [class*='LoadBoardSearchForm_chips'] [class*='DallasFormChip']").filter({ hasText: new RegExp(chip, "i") }).first();
   if (!(await chipButton.count())) return false;
   await chipButton.click({ timeout: 8000 });
   await waitForQuiet(page, 300);
-  const input = page.locator('input[type="number"], input[inputmode="numeric"], input[type="text"]').last();
-  if (await input.count()) {
-    await clearFirst(input);
-    await input.fill(value);
-    await input.press("Enter");
+  const inputs = await visibleChipInputs(page, chip);
+  const count = await inputs.count();
+  if (!count) {
+    await pressEscape(page);
+    return false;
   }
+  const firstOk = await setInputValue(page, inputs.first(), value);
+  let secondOk = true;
+  if (secondValue && count > 1) secondOk = await setInputValue(page, inputs.nth(1), secondValue);
   await pressEscape(page);
-  return true;
+  await waitForQuiet(page, 150);
+  return firstOk && secondOk;
 }
 
-async function setDateRange(page: Page, start: string, end: string) {
-  if (!start && !end) return true;
-  const clear = page.locator('button[aria-label="Clear value"]');
-  if (await clear.count()) await clear.first().click({ timeout: 4000 }).catch(() => undefined);
+function parseIsoDate(value: string) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+}
+
+function dateLabel(date: Date) {
+  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function dateRangeShown(shown: string, start: Date, end: Date) {
+  if (!shown) return false;
+  const startBit = dateLabel(start);
+  if (!shown.includes(startBit)) return false;
+  if (start.getTime() === end.getTime()) return true;
+  return shown.includes(dateLabel(end));
+}
+
+async function clickCalendarDay(page: Page, date: Date) {
+  const label = date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+  for (let step = 0; step < 14; step += 1) {
+    const day = page.locator(`button[aria-label="${label}"]`).first();
+    if (await day.count() && await day.isVisible().catch(() => false)) {
+      await day.click({ timeout: 4000 });
+      await waitForQuiet(page, 150);
+      return true;
+    }
+    const grid = page.locator('[role="grid"][aria-label]').first();
+    const shownMonth = (await grid.getAttribute("aria-label").catch(() => "")) || "";
+    const current = shownMonth ? new Date(`${shownMonth} 1`) : null;
+    const forward = !current || Number.isNaN(current.getTime()) || current < new Date(date.getFullYear(), date.getMonth(), 1);
+    const nav = page.locator(`button[aria-label="${forward ? "Next month" : "Previous month"}"]`).first();
+    if (!(await nav.count()) || !(await nav.isVisible().catch(() => false))) return false;
+    await nav.click({ timeout: 4000 });
+    await waitForQuiet(page, 150);
+  }
+  return false;
+}
+
+async function setDateRange(page: Page, startValue: string, endValue: string) {
+  if (!startValue && !endValue) return true;
+  const start = parseIsoDate(startValue) || parseIsoDate(endValue);
+  const end = parseIsoDate(endValue) || start;
+  if (!start || !end) return false;
   const input = page.locator('input[name="dateRange"]');
   if (!(await input.count())) return false;
+  const current = await input.inputValue().catch(() => "");
+  if (dateRangeShown(current, start, end)) return true;
+  const clear = page.locator('button[aria-label="Clear value"]');
+  if (await clear.count()) await clear.first().click({ timeout: 4000 }).catch(() => undefined);
+  await waitForQuiet(page, 150);
+  const readonly = await input.getAttribute("readonly");
+  if (readonly == null) {
+    const typed = `${start.toLocaleDateString("en-US")} - ${end.toLocaleDateString("en-US")}`;
+    await clearAndType(input, typed);
+    const typedValue = await input.inputValue().catch(() => "");
+    if (dateRangeShown(typedValue, start, end)) return true;
+  }
   await input.click({ timeout: 8000 });
   await waitForQuiet(page, 300);
-  return true;
+  if (!(await clickCalendarDay(page, start))) return false;
+  if (end.getTime() !== start.getTime() && !(await clickCalendarDay(page, end))) return false;
+  const apply = page.getByRole("button", { name: /^(apply|done|ok|save)$/i }).first();
+  if (await apply.count() && await apply.isVisible().catch(() => false)) {
+    await apply.click({ timeout: 4000 }).catch(() => undefined);
+    await waitForQuiet(page, 150);
+  }
+  const next = await input.inputValue().catch(() => "");
+  return dateRangeShown(next, start, end);
 }
 
-export async function applyTruckSmarterFilters(page: Page, params: TruckSmarterSearchParams) {
+export async function applyTruckSmarterFilters(page: Page, params: TruckSmarterSearchParams, beforeSearch?: () => void | Promise<void>) {
   const originOk = await selectLocation(page, "pickup", params.origin);
-  if (!originOk) return { ok: false, reason: "Pickup could not be set from a cleared TruckSmarter field." };
+  if (!originOk) return { ok: false, reason: "Pickup could not be set from a cleared TruckSmarter field to the requested city and state." };
   if (params.destination) {
     const destOk = await selectLocation(page, "delivery", params.destination);
-    if (!destOk) return { ok: false, reason: "Delivery could not be set from a cleared TruckSmarter field." };
+    if (!destOk) return { ok: false, reason: "Delivery could not be set from a cleared TruckSmarter field to the requested city and state." };
+  } else {
+    await selectLocation(page, "delivery", "");
   }
+  await pressEscape(page);
+  await waitForQuiet(page, 200);
   const trailerLabels = params.equipmentCodes.map((code) => TRUCKSMARTER_TRAILERS[code]).filter(Boolean);
   if (trailerLabels.length) {
     const trailerOk = await selectTrailer(page, trailerLabels);
     if (!trailerOk) return { ok: false, reason: "Trailer type could not be selected on TruckSmarter." };
   }
-  await setDateRange(page, params.dateStart, params.dateEnd);
-  if (params.maxDeadhead) await setChipValue(page, "Radius", String(params.maxDeadhead));
-  if (params.maxWeightLbs) await setChipValue(page, "Weight", String(params.maxWeightLbs));
-  if (params.lengthFt) await setChipValue(page, "Trailer length", String(params.lengthFt));
+  if ((params.dateStart || params.dateEnd) && !(await setDateRange(page, params.dateStart, params.dateEnd))) {
+    return { ok: false, reason: "Pickup Date could not be set to the requested range on TruckSmarter." };
+  }
+  if (params.maxDeadhead && !(await setChipValue(page, "Radius", String(params.maxDeadhead), params.destination ? String(params.destDeadhead || params.maxDeadhead) : undefined))) {
+    return { ok: false, reason: "Radius could not be set on TruckSmarter." };
+  }
+  if (params.maxWeightLbs && !(await setChipValue(page, "Weight", String(params.maxWeightLbs)))) {
+    return { ok: false, reason: "Weight could not be set on TruckSmarter." };
+  }
+  if (params.lengthFt && !(await setChipValue(page, "Trailer length", String(params.lengthFt)))) {
+    return { ok: false, reason: "Trailer length could not be set on TruckSmarter." };
+  }
   const submit = page.locator('.LoadBoardSearchForm_submitButtonContainer__uV_4M button[type="submit"]');
   if (!(await submit.count())) return { ok: false, reason: "TruckSmarter Search button was not found." };
+  if (beforeSearch) await beforeSearch();
   await submit.click({ timeout: 8000 });
   return { ok: true, reason: "" };
 }

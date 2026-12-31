@@ -1,9 +1,10 @@
 import type { Page } from "playwright";
 import { extractEmail } from "@/lib/pick-email";
 import { money, num, titleCase } from "@/lib/score";
-import { clearAndType, waitForQuiet } from "@/lib/playwright-engine/interact";
+import { clearAndType, pressEscape, waitForQuiet } from "@/lib/playwright-engine/interact";
 import { failClosedLoads, isRealCityState, parseCityState, validBoardLoad } from "@/lib/playwright-engine/parse";
-import type { LoadTypeFilter } from "@/lib/search-filters";
+import { parsePlaceQuery, placeTextMatches, waitForMatchingOption } from "@/lib/playwright-engine/place";
+import { formatUsDate, type LoadTypeFilter } from "@/lib/search-filters";
 
 export type TruckerToolsLoad = {
   id: string;
@@ -66,22 +67,56 @@ async function setPlaceMode(page: Page, which: "origin" | "destination") {
 
 async function fillPlace(page: Page, which: "origin" | "destination", value: string) {
   if (!value) return which === "destination";
+  const query = parsePlaceQuery(value);
+  if (!query.city) return false;
   if (!(await setPlaceMode(page, which))) return false;
   const inputs = page.locator('input[type="text"]:visible');
   const count = await inputs.count();
   if (count < (which === "origin" ? 1 : 2)) return false;
   const input = which === "origin" ? inputs.first() : inputs.nth(1);
-  await clearAndType(input, value.split(",")[0] || value);
+  await clearAndType(input, query.typed);
   await waitForQuiet(page, 900);
-  const city = value.split(",")[0].trim();
-  const state = (value.split(",")[1] || "").trim();
-  const option = page.locator('[role="option"], .MuiAutocomplete-option').filter({ hasText: new RegExp(city, "i") }).first();
-  if (!(await option.count())) return false;
-  const optionText = await option.innerText();
-  if (state && !new RegExp(state, "i").test(optionText) && !new RegExp(city, "i").test(optionText)) return false;
+  const option = await waitForMatchingOption(
+    page,
+    page.locator('[role="option"], .MuiAutocomplete-option'),
+    query.city,
+    query.state,
+  );
+  if (!option) return false;
   await option.click({ timeout: 8000 });
   await waitForQuiet(page, 300);
-  return true;
+  await pressEscape(page);
+  const shown = `${await input.inputValue().catch(() => "")} ${await input.locator("xpath=..").innerText().catch(() => "")}`;
+  return placeTextMatches(shown, query.city, query.state);
+}
+
+async function setDateRange(page: Page, start: string, end: string) {
+  if (!start && !end) return true;
+  const input = page.locator('input[placeholder*="MM/DD/YYYY"], input[aria-label*="date" i], input[aria-label*="pickup" i]').first();
+  if (!(await input.count())) return false;
+  const startText = formatUsDate(start || end);
+  const endText = formatUsDate(end || start);
+  const current = await input.inputValue().catch(() => "");
+  if (current.includes(startText) && current.includes(endText)) return true;
+  await clearAndType(input, startText === endText ? startText : `${startText} - ${endText}`);
+  const typed = await input.inputValue().catch(() => "");
+  if (typed.includes(startText) && (startText === endText || typed.includes(endText))) return true;
+  await input.click({ timeout: 8000 });
+  await waitForQuiet(page, 400);
+  const clickDay = async (iso: string) => {
+    const day = String(Number(iso.slice(8, 10)));
+    const button = page.locator("button.MuiPickersDay-root, [role='gridcell'] button, button[aria-label]").filter({ hasText: new RegExp(`^${day}$`) }).first();
+    if (!(await button.count())) return false;
+    await button.click({ timeout: 4000 });
+    await waitForQuiet(page, 200);
+    return true;
+  };
+  if (!(await clickDay(start || end))) return false;
+  if ((end || start) !== (start || end) && !(await clickDay(end || start))) return false;
+  const ok = page.getByRole("button", { name: /^ok$/i }).first();
+  if (await ok.count()) await ok.click({ timeout: 4000 }).catch(() => undefined);
+  const shown = await input.inputValue().catch(() => "");
+  return shown.includes(startText) && (startText === endText || shown.includes(endText) || shown.includes(String(Number((end || start).slice(8, 10)))));
 }
 
 async function setLabeledNumber(page: Page, label: string, value: string) {
@@ -111,12 +146,16 @@ async function chooseEquipment(page: Page, label: string) {
   return true;
 }
 
-export async function applyTruckerToolsFilters(page: Page, params: TruckerToolsSearchParams) {
+export async function applyTruckerToolsFilters(page: Page, params: TruckerToolsSearchParams, beforeSearch?: () => void | Promise<void>) {
   if (!(await fillPlace(page, "origin", params.origin))) {
-    return { ok: false, reason: "Origin could not be set on Trucker Tools after switching to Address and clearing the field." };
+    return { ok: false, reason: "Origin could not be set on Trucker Tools after switching to Address and clearing the field to the requested city and state." };
   }
   if (params.destination && !(await fillPlace(page, "destination", params.destination))) {
-    return { ok: false, reason: "Destination could not be set on Trucker Tools after switching to Address and clearing the field." };
+    return { ok: false, reason: "Destination could not be set on Trucker Tools after switching to Address and clearing the field to the requested city and state." };
+  }
+  if (!params.destination) {
+    const destInputs = page.locator('input[type="text"]:visible');
+    if ((await destInputs.count()) >= 2) await clearAndType(destInputs.nth(1), "");
   }
   const advanced = page.getByRole("button", { name: /show advanced search|advanced search/i });
   if (await advanced.count()) {
@@ -142,8 +181,12 @@ export async function applyTruckerToolsFilters(page: Page, params: TruckerToolsS
   if (params.lengthFt && !(await setLabeledNumber(page, "max length", String(params.lengthFt)))) {
     return { ok: false, reason: "Max length could not be set on Trucker Tools." };
   }
+  if ((params.dateStart || params.dateEnd) && !(await setDateRange(page, params.dateStart, params.dateEnd))) {
+    return { ok: false, reason: "Pickup date range could not be set on Trucker Tools." };
+  }
   const search = page.getByRole("button", { name: /^search$/i });
   if (!(await search.count())) return { ok: false, reason: "Trucker Tools Search button was not found." };
+  if (beforeSearch) await beforeSearch();
   await search.first().click({ timeout: 8000 });
   return { ok: true, reason: "" };
 }

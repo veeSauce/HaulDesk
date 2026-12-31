@@ -318,7 +318,9 @@ async function runRefresh(jobId: number, params: DatSearchParams) {
     }
     setPhase("syncing", "Searching DAT One with the current HaulDesk filters.");
     state().bodies = [];
-    const applied = await applyDatOneFilters(handle.page, params);
+    const applied = await applyDatOneFilters(handle.page, params, () => {
+      state().bodies = [];
+    });
     if (!applied.ok) {
       state().loads = [];
       setPhase("live", `DAT One error: ${applied.reason} HaulDesk returned 0 loads from DAT One and did not fall back to unfiltered freight.`);
