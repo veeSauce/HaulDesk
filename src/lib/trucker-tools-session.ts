@@ -315,7 +315,9 @@ async function runRefresh(jobId: number, params: TruckerToolsSearchParams) {
     }
     setPhase("syncing", "Searching Trucker Tools with the current HaulDesk filters.");
     state().bodies = [];
-    const applied = await applyTruckerToolsFilters(handle.page, params);
+    const applied = await applyTruckerToolsFilters(handle.page, params, () => {
+      state().bodies = [];
+    });
     if (!applied.ok) {
       state().loads = [];
       setPhase("live", `Trucker Tools error: ${applied.reason} HaulDesk returned 0 loads from Trucker Tools and did not fall back to unfiltered freight.`);

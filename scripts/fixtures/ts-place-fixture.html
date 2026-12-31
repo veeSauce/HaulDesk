@@ -14,6 +14,8 @@
     [role="listbox"][hidden] { display: none; }
     .dallas-option-item_root__lD5Ka { padding: 6px 8px; cursor: pointer; }
     select[aria-hidden="true"] { position: absolute; width: 1px; height: 1px; clip: rect(0 0 0 0); }
+    #calendar, #chip-panel { border: 1px solid #999; padding: 8px; margin-top: 8px; }
+    #calendar[hidden], #chip-panel[hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -51,9 +53,16 @@
     </label>
     <label class="LoadBoardSearchForm_dateRange__goqvE">
       <span>Pickup Date</span>
-      <input name="dateRange" role="combobox" readonly value="Dec 30 - Jan 3, 2027" />
+      <input name="dateRange" role="combobox" readonly value="Jan 10 - Jan 12, 2026" />
       <button type="button" aria-label="Clear value">×</button>
     </label>
+    <div id="calendar" hidden>
+      <div role="grid" aria-label="December 2026" id="calendar-grid">
+        <button type="button" aria-label="Previous month">‹</button>
+        <button type="button" aria-label="Next month">›</button>
+        <div id="calendar-days"></div>
+      </div>
+    </div>
     <div class="LoadBoardSearchForm_submitButtonContainer__uV_4M">
       <button type="submit">Search</button>
     </div>
@@ -62,13 +71,35 @@
       <div class="DallasFormChip_root__CoWht" role="button">Weight</div>
       <div class="DallasFormChip_root__CoWht" role="button">Trailer length</div>
     </div>
+    <div id="chip-panel" class="DallasFormChipPopover" hidden>
+      <label>Pickup radius <input id="chip-radius" type="range" min="1" max="500" value="50" aria-label="Pickup radius" /></label>
+      <label>Delivery radius <input id="chip-dest-radius" type="range" min="1" max="500" value="50" aria-label="Delivery radius" /></label>
+      <label>Weight <input id="chip-weight" type="number" value="" aria-label="Weight" /></label>
+      <label>Trailer length <input id="chip-length" type="number" value="" aria-label="Trailer length" /></label>
+    </div>
   </form>
   <script>
-    window.__fixture = { clearedChips: 0, searchClicked: false, trailerOpenedWhileListboxOpen: false };
+    window.__fixture = {
+      clearedChips: 0,
+      searchClicked: false,
+      trailerOpenedWhileListboxOpen: false,
+      dateStart: "",
+      dateEnd: "",
+      radius: "",
+      destRadius: "",
+      weight: "",
+      length: "",
+      pickup: "Dallas, TX",
+      delivery: "Detroit, MI",
+    };
     const fields = {
       pickup: { selected: "Dallas, TX", focused: false },
       delivery: { selected: "Detroit, MI", focused: true },
     };
+    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let calendarMonth = 11;
+    let calendarYear = 2026;
+    let picked = [];
 
     function leftButton(event) {
       return event.button === 0 && event.buttons === 1;
@@ -76,6 +107,14 @@
 
     function listboxOpen() {
       return ["pickupLocations", "deliveryLocations"].some((name) => document.querySelector(`input[name="${name}"]`).getAttribute("aria-expanded") === "true");
+    }
+
+    function suggestions(query) {
+      const city = String(query || "").split(",")[0].trim();
+      if (/chicago/i.test(city)) return ["Chicago, Missouri", "Chicago, Illinois", "Chicago, IL"];
+      if (/detroit/i.test(city)) return ["Detroit, Ohio", "Detroit, Michigan", "Detroit, MI"];
+      if (/springfield/i.test(city)) return ["Springfield, MO", "Springfield, IL"];
+      return query ? [query] : [];
     }
 
     function render(which) {
@@ -94,6 +133,7 @@
             if (!leftButton(event)) return;
             state.selected = "";
             window.__fixture.clearedChips += 1;
+            window.__fixture[which] = "";
             render(which);
           });
         } else {
@@ -102,6 +142,7 @@
         }
         stack.insertBefore(node, input);
       }
+      window.__fixture[which] = state.selected;
     }
 
     function closeList(which) {
@@ -128,14 +169,15 @@
         return;
       }
       list.hidden = false;
-      list.innerHTML = `<div class="dallas-option-item_root__lD5Ka" role="option">${query}</div><div>Search supports cities, multi-state and multi-zones...</div>`;
-      list.querySelector("[role=option]").addEventListener("mousedown", (event) => {
-        if (!leftButton(event)) return;
-        fields[which].selected = query;
-        // Live bug: selection appears and the typed query stays in the input, with the listbox still open.
-        render(which);
-        input.setAttribute("aria-expanded", "true");
-        list.hidden = false;
+      list.innerHTML = suggestions(query).map((item) => `<div class="dallas-option-item_root__lD5Ka" role="option">${item}</div>`).join("") + "<div>Search supports cities, multi-state and multi-zones...</div>";
+      list.querySelectorAll("[role=option]").forEach((option) => {
+        option.addEventListener("mousedown", (event) => {
+          if (!leftButton(event)) return;
+          fields[which].selected = option.textContent.trim();
+          render(which);
+          input.setAttribute("aria-expanded", "true");
+          list.hidden = false;
+        });
       });
     }
 
@@ -197,14 +239,100 @@
       });
     });
 
+    function shortDate(date) {
+      return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    }
+
+    function renderCalendar() {
+      const grid = document.getElementById("calendar-grid");
+      grid.setAttribute("aria-label", `${months[calendarMonth]} ${calendarYear}`);
+      const days = document.getElementById("calendar-days");
+      const last = new Date(calendarYear, calendarMonth + 1, 0).getDate();
+      days.innerHTML = "";
+      for (let day = 1; day <= last; day += 1) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("aria-label", `${months[calendarMonth]} ${day}, ${calendarYear}`);
+        button.textContent = String(day);
+        button.addEventListener("mousedown", (event) => {
+          if (!leftButton(event)) return;
+          picked.push(new Date(calendarYear, calendarMonth, day));
+          const start = picked[0];
+          const end = picked[picked.length - 1];
+          const input = document.querySelector('input[name="dateRange"]');
+          input.value = start.getTime() === end.getTime()
+            ? `${shortDate(start)}, ${start.getFullYear()}`
+            : `${shortDate(start)} - ${shortDate(end)}, ${end.getFullYear()}`;
+          window.__fixture.dateStart = start.toISOString().slice(0, 10);
+          window.__fixture.dateEnd = end.toISOString().slice(0, 10);
+          if (picked.length >= 2) document.getElementById("calendar").hidden = true;
+        });
+        days.appendChild(button);
+      }
+    }
+
+    document.querySelector('input[name="dateRange"]').addEventListener("mousedown", (event) => {
+      if (!leftButton(event)) return;
+      picked = [];
+      calendarMonth = 11;
+      calendarYear = 2026;
+      document.getElementById("calendar").hidden = false;
+      renderCalendar();
+    });
+    document.querySelector('button[aria-label="Next month"]').addEventListener("mousedown", (event) => {
+      if (!leftButton(event)) return;
+      calendarMonth += 1;
+      if (calendarMonth > 11) {
+        calendarMonth = 0;
+        calendarYear += 1;
+      }
+      renderCalendar();
+    });
+    document.querySelector('button[aria-label="Previous month"]').addEventListener("mousedown", (event) => {
+      if (!leftButton(event)) return;
+      calendarMonth -= 1;
+      if (calendarMonth < 0) {
+        calendarMonth = 11;
+        calendarYear -= 1;
+      }
+      renderCalendar();
+    });
     document.querySelector('button[aria-label="Clear value"]').addEventListener("mousedown", (event) => {
       if (!leftButton(event)) return;
       document.querySelector('input[name="dateRange"]').value = "";
+      picked = [];
+      window.__fixture.dateStart = "";
+      window.__fixture.dateEnd = "";
     });
+
+    document.querySelectorAll(".DallasFormChip_root__CoWht").forEach((chip) => {
+      chip.addEventListener("mousedown", (event) => {
+        if (!leftButton(event)) return;
+        document.getElementById("chip-panel").hidden = false;
+      });
+    });
+    document.getElementById("chip-radius").addEventListener("input", (event) => {
+      window.__fixture.radius = event.target.value;
+    });
+    document.getElementById("chip-dest-radius").addEventListener("input", (event) => {
+      window.__fixture.destRadius = event.target.value;
+    });
+    document.getElementById("chip-weight").addEventListener("input", (event) => {
+      window.__fixture.weight = event.target.value;
+    });
+    document.getElementById("chip-length").addEventListener("input", (event) => {
+      window.__fixture.length = event.target.value;
+    });
+
     document.querySelector("form").addEventListener("submit", (event) => {
       event.preventDefault();
       window.__fixture.searchClicked = true;
+      window.__fixture.radius = document.getElementById("chip-radius").value;
+      window.__fixture.destRadius = document.getElementById("chip-dest-radius").value;
+      window.__fixture.weight = document.getElementById("chip-weight").value;
+      window.__fixture.length = document.getElementById("chip-length").value;
     });
+    renderCalendar();
   </script>
 </body>
 </html>

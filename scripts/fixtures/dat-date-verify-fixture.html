@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>DAT One date verification fixture</title>
+</head>
+<body>
+  <label>Origin <input aria-label="Origin" value="" /></label>
+  <label>DH-O <input aria-label="DH-O" value="50" /></label>
+  <label>Destination <input aria-label="Destination" value="" /></label>
+  <label>DH-D <input aria-label="DH-D" value="50" /></label>
+  <label>Equipment Type <input aria-label="Equipment Type" value="" /></label>
+  <label>Load Type <input aria-label="Load Type" value="Full & Partial" /></label>
+  <label>Length <input aria-label="Length" value="" /></label>
+  <label>Weight <input aria-label="Weight" value="" /></label>
+  <label>Date Range <input aria-label="Date Range" readonly value="12/30/2026 - 01/03/2027" /></label>
+  <button type="button" id="search">Search</button>
+  <script>
+    window.__fixture = { searched: false, dateRange: "12/30/2026 - 01/03/2027" };
+    document.getElementById("search").addEventListener("click", () => {
+      window.__fixture.searched = true;
+      window.__fixture.dateRange = document.querySelector('[aria-label="Date Range"]').value;
+    });
+  </script>
+</body>
+</html>

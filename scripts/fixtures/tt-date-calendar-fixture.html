@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Trucker Tools calendar fixture</title>
+  <style>
+    [hidden] { display: none; }
+    button { margin: 2px; }
+  </style>
+</head>
+<body>
+  <div class="MuiSelect-select" id="origin-mode" role="button">Address</div>
+  <input id="origin" type="text" value="" />
+  <div id="origin-list" role="listbox" hidden></div>
+  <div class="MuiSelect-select" id="dest-mode" role="button">Address</div>
+  <input id="destination" type="text" value="" />
+  <div id="dest-list" role="listbox" hidden></div>
+  <label>Pickup date <input id="dates" placeholder="MM/DD/YYYY" aria-label="Pickup date" readonly value="12/03/2026 - 12/31/2026" /></label>
+  <div id="calendar" hidden>
+    <button type="button" aria-label="Previous month">‹</button>
+    <div class="MuiPickersCalendarHeader-label" id="month-label">December 2026</div>
+    <button type="button" aria-label="Next month">›</button>
+    <div id="days"></div>
+    <button type="button" id="ok">OK</button>
+  </div>
+  <button type="button" id="advanced">Show advanced search</button>
+  <div id="advanced-fields" hidden>
+    <label>Origin search radius <input aria-label="Origin search radius" value="50" /></label>
+    <label>Destination search radius <input aria-label="Destination search radius" value="50" /></label>
+  </div>
+  <button type="button" id="search">Search</button>
+  <script>
+    window.__fixture = { searched: false, origin: "", destination: "", dates: "", clicked: [] };
+    const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let month = 11;
+    let year = 2026;
+    const picked = [];
+
+    function bindPlace(inputId, listId) {
+      const input = document.getElementById(inputId);
+      const list = document.getElementById(listId);
+      input.addEventListener("input", () => {
+        const city = input.value.split(",")[0];
+        const label = /chicago/i.test(city) ? "Chicago, Illinois" : /detroit/i.test(city) ? "Detroit, Michigan" : input.value;
+        list.hidden = !input.value;
+        list.innerHTML = input.value ? `<div role="option" class="MuiAutocomplete-option">${label}</div>` : "";
+        const option = list.querySelector("[role=option]");
+        if (option) option.addEventListener("click", () => {
+          input.value = option.textContent;
+          list.hidden = true;
+        });
+      });
+    }
+    bindPlace("origin", "origin-list");
+    bindPlace("destination", "dest-list");
+
+    function render() {
+      document.getElementById("month-label").textContent = `${months[month]} ${year}`;
+      const last = new Date(year, month + 1, 0).getDate();
+      const days = document.getElementById("days");
+      days.innerHTML = "";
+      const outside = document.createElement("button");
+      outside.type = "button";
+      outside.className = "MuiPickersDay-root MuiPickersDay-dayOutsideMonth";
+      outside.textContent = "3";
+      outside.addEventListener("click", () => {
+        window.__fixture.clicked.push(`outside-${months[month]}-3`);
+      });
+      days.appendChild(outside);
+      for (let day = 1; day <= last; day += 1) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "MuiPickersDay-root";
+        button.textContent = String(day);
+        button.setAttribute("aria-label", `${months[month]} ${day}, ${year}`);
+        button.addEventListener("click", () => {
+          picked.push({ year, month: month + 1, day });
+          window.__fixture.clicked.push(`${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
+          const start = picked[0];
+          const end = picked[picked.length - 1];
+          const fmt = (item) => `${String(item.month).padStart(2, "0")}/${String(item.day).padStart(2, "0")}/${item.year}`;
+          document.getElementById("dates").value = start.month === end.month && start.day === end.day && start.year === end.year
+            ? fmt(start)
+            : `${fmt(start)} - ${fmt(end)}`;
+        });
+        days.appendChild(button);
+      }
+    }
+
+    document.getElementById("dates").addEventListener("click", () => {
+      document.getElementById("calendar").hidden = false;
+      render();
+    });
+    document.querySelector('[aria-label="Next month"]').addEventListener("click", () => {
+      month += 1;
+      if (month > 11) { month = 0; year += 1; }
+      render();
+    });
+    document.querySelector('[aria-label="Previous month"]').addEventListener("click", () => {
+      month -= 1;
+      if (month < 0) { month = 11; year -= 1; }
+      render();
+    });
+    document.getElementById("ok").addEventListener("click", () => {
+      document.getElementById("calendar").hidden = true;
+    });
+    document.getElementById("advanced").addEventListener("click", () => {
+      document.getElementById("advanced-fields").hidden = false;
+    });
+    document.getElementById("search").addEventListener("click", () => {
+      window.__fixture.searched = true;
+      window.__fixture.origin = document.getElementById("origin").value;
+      window.__fixture.destination = document.getElementById("destination").value;
+      window.__fixture.dates = document.getElementById("dates").value;
+    });
+    render();
+  </script>
+</body>
+</html>
