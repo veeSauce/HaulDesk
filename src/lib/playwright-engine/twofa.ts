@@ -41,7 +41,7 @@ export function connectionLabel(phase: BoardPhase, connected: boolean): "Live" |
 }
 
 export function isTwoFactorText(href: string, text: string) {
-  return /verification code|authenticator|two-factor|2fa|one-time|enter the code|security code|mfa|one time code/i.test(`${href} ${text}`);
+  return /verification code|authenticator|two-factor|\b2fa\b|one-time|enter the code|security code|\bmfa\b|one time code/i.test(`${href} ${text}`);
 }
 
 export function isChallengeText(title: string, text: string) {

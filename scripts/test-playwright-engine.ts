@@ -5,9 +5,9 @@ import { chromium } from "playwright";
 import { applyDatOneFilters, loadsFromDatTable } from "../src/lib/playwright-engine/boards/dat-one";
 import { applyTruckerToolsFilters, loadsFromTruckerToolsPage } from "../src/lib/playwright-engine/boards/trucker-tools";
 import { applyTruckSmarterFilters } from "../src/lib/playwright-engine/boards/trucksmarter";
-import { fillLoginForm, fillVerificationCode } from "../src/lib/playwright-engine/login";
+import { fillLoginForm, fillVerificationCode, readLoginSnapshot } from "../src/lib/playwright-engine/login";
 import { failClosedLoads, failClosedNote, isRealCityState, parseMoney } from "../src/lib/playwright-engine/parse";
-import { applyTwoFaEvent, connectionLabel } from "../src/lib/playwright-engine/twofa";
+import { applyTwoFaEvent, connectionLabel, isTwoFactorText } from "../src/lib/playwright-engine/twofa";
 import { clearAndType } from "../src/lib/playwright-engine/interact";
 
 const root = path.join(process.cwd());
@@ -40,6 +40,10 @@ check("2FA submit returns to connecting", applyTwoFaEvent("needs_2fa", "submit")
 check("2FA success becomes live", applyTwoFaEvent("connecting", "success") === "live");
 check("2FA reject fails closed", applyTwoFaEvent("needs_2fa", "reject") === "failed");
 check("2FA timeout fails closed", applyTwoFaEvent("needs_2fa", "timeout") === "failed");
+check("mfa as a whole word matches 2FA text", isTwoFactorText("https://example.com/login", "Complete MFA to continue"));
+check("2fa as a whole word matches 2FA text", isTwoFactorText("https://example.com/login", "Enter your 2FA code"));
+check("mfa inside another word does not match 2FA text", !isTwoFactorText("https://example.com/login", "The amfax board is ready"));
+check("2fa inside another token does not match 2FA text", !isTwoFactorText("https://example.com/login", "Use plan 12fast"));
 check("expired session label", connectionLabel("expired", false) === "Session Expired");
 check("live session label", connectionLabel("live", true) === "Live");
 check("navbar text is not a city", !isRealCityState("Load Board", "IL"));
@@ -52,16 +56,44 @@ async function main() {
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage();
 
+await withFixture("scripts/fixtures/login-text-only-2fa-fixture.html", async (url) => {
+  await page.goto(url);
+  const snapshot = await readLoginSnapshot(page);
+  check("mfa and verification-code text without a code input does not trigger twoFactor", snapshot.twoFactor === false, JSON.stringify(snapshot));
+  check("text-only 2FA page has no visible code input", snapshot.hasCodeInput === false, JSON.stringify(snapshot));
+});
+
+await withFixture("scripts/fixtures/login-password-2fa-text-fixture.html", async (url) => {
+  await page.goto(url);
+  const snapshot = await readLoginSnapshot(page);
+  check("login page still shows a password field", snapshot.hasPassword === true, JSON.stringify(snapshot));
+  check("login page with verification-code text does not trigger twoFactor", snapshot.twoFactor === false, JSON.stringify(snapshot));
+});
+
 await withFixture("scripts/fixtures/login-2fa-fixture.html", async (url) => {
   await page.goto(url);
+  const beforeLogin = await readLoginSnapshot(page);
+  check("password login page is not treated as 2FA", beforeLogin.twoFactor === false, JSON.stringify(beforeLogin));
   await fillLoginForm(page, "dispatcher@example.com", "secret-password");
   const afterLogin = await page.locator("#status").innerText();
   check("login fixture reaches 2FA", afterLogin === "needs-2fa", afterLogin);
+  const twoFactorPage = await readLoginSnapshot(page);
+  check("genuine 2FA page with a visible OTP input triggers twoFactor", twoFactorPage.twoFactor === true, JSON.stringify(twoFactorPage));
+  check("genuine 2FA page has a code input and no password field", twoFactorPage.hasCodeInput === true && twoFactorPage.hasPassword === false, JSON.stringify(twoFactorPage));
   await fillVerificationCode(page, "123456");
   const afterCode = await page.locator("#status").innerText();
   check("2FA fixture accepts the submitted code", afterCode === "signed-in", afterCode);
   const passwordValue = await page.locator('input[type="password"]').inputValue().catch(() => "");
   check("password is not left filled after 2FA", passwordValue === "" || passwordValue === "secret-password", passwordValue);
+});
+
+await withFixture("scripts/fixtures/login-otp-boxes-fixture.html", async (url) => {
+  await page.goto(url);
+  const snapshot = await readLoginSnapshot(page);
+  check("six-box OTP page triggers twoFactor", snapshot.twoFactor === true, JSON.stringify(snapshot));
+  await fillVerificationCode(page, "123456");
+  const afterCode = await page.locator("#status").innerText();
+  check("six-box OTP fixture accepts the submitted code", afterCode === "signed-in", afterCode);
 });
 
 await withFixture("scripts/fixtures/ts-place-fixture.html", async (url) => {

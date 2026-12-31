@@ -1,7 +1,7 @@
 import { currentViewer } from "@/lib/viewer";
 import { playwrightAvailable } from "@/lib/playwright-engine/detect";
 import { captureFailureScreenshot, failureScreenshotAvailable } from "@/lib/playwright-engine/diagnostics";
-import { fillLoginForm, fillVerificationCode, readLoginSnapshot, waitForCode } from "@/lib/playwright-engine/login";
+import { fillLoginForm, fillVerificationCode, readLoginSnapshot, waitForCode, waitForLoginTransition } from "@/lib/playwright-engine/login";
 import { closeBoard, hostOf, launchBoard, saveBoardSession, savedSessionExists } from "@/lib/playwright-engine/runtime";
 import { connectionLabel, type BoardPhase } from "@/lib/playwright-engine/twofa";
 import {
@@ -176,16 +176,36 @@ function attachNetwork(page: import("playwright").Page) {
   });
 }
 
+function truckSmarterSignedIn(snapshot: { href: string; hasPassword: boolean }) {
+  return /(^|\.)app\.trucksmarter\.com$/.test(hostOf(snapshot.href)) && !snapshot.hasPassword && !/\/login/i.test(snapshot.href);
+}
+
 async function finishLogin(page: import("playwright").Page) {
-  let snapshot = await readLoginSnapshot(page);
+  let snapshot = await waitForLoginTransition(page, {
+    timeoutMs: 8000,
+    isSignedIn: truckSmarterSignedIn,
+  });
   if (snapshot.challenge) {
     setPhase("blocked", "TruckSmarter showed an anti-bot challenge. HaulDesk stopped and did not try to bypass it. No TruckSmarter loads were added.");
     await captureFailureScreenshot(page, "trucksmarter", state().note);
     await closeBoard("trucksmarter");
     return;
   }
+  if (truckSmarterSignedIn(snapshot)) {
+    await saveBoardSession("trucksmarter");
+    state().loads = [];
+    setPhase("live", "Connected to TruckSmarter. The session is on standby until Scout Live Loads.");
+    return;
+  }
+  if (snapshot.loginFailure) {
+    setPhase("failed", "TruckSmarter rejected the email or password. No TruckSmarter loads were added.");
+    await captureFailureScreenshot(page, "trucksmarter", state().note);
+    await closeBoard("trucksmarter");
+    return;
+  }
   if (snapshot.twoFactor) {
     setPhase("needs_2fa", "TruckSmarter needs a verification code to finish signing in.", true);
+    await captureFailureScreenshot(page, "trucksmarter", state().note);
     const code = await waitForCode(state());
     if (!code) {
       setPhase("failed", "TruckSmarter verification timed out. No TruckSmarter loads were added.");
@@ -195,8 +215,11 @@ async function finishLogin(page: import("playwright").Page) {
     }
     setPhase("connecting", "Submitting the TruckSmarter verification code.");
     await fillVerificationCode(page, code);
-    snapshot = await readLoginSnapshot(page);
-    if (snapshot.twoFactor) {
+    snapshot = await waitForLoginTransition(page, {
+      timeoutMs: 8000,
+      isSignedIn: truckSmarterSignedIn,
+    });
+    if (snapshot.twoFactor && !truckSmarterSignedIn(snapshot)) {
       setPhase("failed", "TruckSmarter did not accept that verification code. Connect again to retry.");
       await captureFailureScreenshot(page, "trucksmarter", state().note);
       await closeBoard("trucksmarter");
@@ -210,8 +233,7 @@ async function finishLogin(page: import("playwright").Page) {
     await closeBoard("trucksmarter");
     return;
   }
-  const signedIn = /(^|\.)app\.trucksmarter\.com$/.test(hostOf(snapshot.href)) && !snapshot.hasPassword && !/\/login/i.test(snapshot.href);
-  if (!signedIn) {
+  if (!truckSmarterSignedIn(snapshot)) {
     setPhase("failed", "TruckSmarter login did not finish. No TruckSmarter loads were added.");
     await captureFailureScreenshot(page, "trucksmarter", state().note);
     await closeBoard("trucksmarter");
